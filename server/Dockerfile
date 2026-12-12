@@ -4,8 +4,8 @@ FROM node:20-alpine AS builder
 
 WORKDIR /app
 
-# Install build dependencies
-RUN apk add --no-cache python3 make g++
+# Install build dependencies (including openssl so Prisma detects OpenSSL 3.0.x)
+RUN apk add --no-cache python3 make g++ openssl
 
 # Copy package files and Prisma schema
 COPY package*.json ./
@@ -31,11 +31,12 @@ ENV NODE_ENV=production
 RUN addgroup -g 1001 -S nodejs && \
     adduser -S nodejs -u 1001 -G nodejs
 
-# Install runtime dependencies
+# Install runtime dependencies (openssl required by Prisma Client / migrate engine on Alpine)
 RUN apk add --no-cache \
     dumb-init \
     postgresql-client \
-    curl
+    curl \
+    openssl
 
 # Copy built artifacts and generated Prisma client from builder
 COPY --from=builder --chown=nodejs:nodejs /app/node_modules ./node_modules
