@@ -1,6 +1,5 @@
 const express = require('express');
 const router = express.Router();
-const multer = require('multer');
 const { extractTextFromImage } = require('../services/mistralOcr');
 const { queryWHOData } = require('../services/whoApi');
 const { getHealthRecommendations } = require('../services/healthfinderApi');
@@ -9,36 +8,25 @@ const { searchPubMed } = require('../services/pubmedService');
 const { searchClinicalTrials } = require('../services/clinicalTrialsService');
 const { searchFdaAlerts } = require('../services/openFdaService');
 const zdrScrubber = require('../utils/zdrScrubber');
+const { withCircuitBreaker, circuitBreakers } = require('../utils/circuitBreaker');
+const { createImageUploadMiddleware } = require('../middleware/imageUpload');
 
-// Multer in-memory storage configuration
-const storage = multer.memoryStorage();
-const upload = multer({
-  storage,
-  limits: { fileSize: 10 * 1024 * 1024 }, // 10MB limit
-  fileFilter: (req, file, cb) => {
-    const allowed = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif'];
-    if (allowed.includes(file.mimetype)) {
-      cb(null, true);
-    } else {
-      cb(new Error('Unsupported file format. Please upload a JPG, JPEG, PNG, WEBP, or GIF screenshot.'), false);
-    }
-  }
-});
+const handleUpload = createImageUploadMiddleware(
+  'Unsupported file format. Please upload a JPG, JPEG, PNG, WEBP, or GIF screenshot.'
+);
 
-const uploadSingle = upload.single('image');
-
-// Custom middleware to intercept Multer errors gracefully
-const handleUpload = (req, res, next) => {
-  uploadSingle(req, res, (err) => {
-    if (err) {
-      if (err.code === 'LIMIT_FILE_SIZE') {
-        return res.status(413).json({ error: 'Screenshot exceeds size limit. Please upload an image smaller than 10MB.' });
-      }
-      return res.status(400).json({ error: err.message });
-    }
-    next();
+/**
+ * Standardized error response helper
+ */
+function errorResponse(res, status, message, code, details = null) {
+  return res.status(status).json({
+    success: false,
+    error: message,
+    code,
+    ...(details && { details }),
+    timestamp: new Date().toISOString()
   });
-};
+}
 
 /**
  * POST /api/verify
@@ -47,37 +35,49 @@ const handleUpload = (req, res, next) => {
  */
 router.post('/verify', handleUpload, async (req, res) => {
   const startTime = Date.now();
+  const requestId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 11)}`;
 
   try {
-    let claimText = req.body?.claim?.trim() || '';
+    if (req.body?.claim !== undefined && typeof req.body.claim !== 'string') {
+      return errorResponse(res, 400, 'Claim must be a valid text string.', 'INVALID_CLAIM');
+    }
+
+    const rawManualClaim = req.body?.claim?.trim() || '';
+    let claimText = rawManualClaim;
     let ocrText = null;
+    let scrubbedOcrText = null;
     let imageProvided = false;
 
-    // Step 1: If image uploaded, run OCR
+    // Step 1: If image uploaded, run OCR with circuit breaker
     if (req.file) {
       imageProvided = true;
-      console.log(`🔍 Running OCR on image: ${req.file.originalname} (${req.file.size} bytes)`);
+      console.log(`[${requestId}] 🔍 Running OCR on image (${req.file.mimetype}, ${req.file.size} bytes)`);
 
       try {
-        ocrText = await extractTextFromImage(req.file.buffer, req.file.mimetype);
+        ocrText = await withCircuitBreaker('mistral', () =>
+          extractTextFromImage(req.file.buffer, req.file.mimetype)
+        );
       } catch (ocrErr) {
-        console.error('❌ OCR API call failed:', ocrErr.message);
-        return res.status(422).json({
-          error: 'Failed to extract text from the image. Please ensure it is not corrupted and try again.'
-        });
+        console.error(`[${requestId}] ❌ OCR API call failed:`, ocrErr.message);
+        return errorResponse(res, 422,
+          'Failed to extract text from the image. Please ensure it is not corrupted and try again.',
+          'OCR_FAILED'
+        );
       }
 
-      console.log(`✅ OCR extracted ${ocrText ? ocrText.length : 0} chars`);
+      console.log(`[${requestId}] ✅ OCR extracted ${ocrText ? ocrText.length : 0} chars`);
 
       // Empty / Unreadable OCR check
-      if (imageProvided && (!ocrText || ocrText.trim().length < 10) && !req.body?.claim?.trim()) {
-        return res.status(400).json({
-          error: 'The uploaded screenshot does not seem to contain readable text. Please try another image or type your claim manually.'
-        });
+      if ((!ocrText || ocrText.trim().length < 10) && !rawManualClaim) {
+        return errorResponse(res, 400,
+          'The uploaded screenshot does not seem to contain readable text. Please try another image or type your claim manually.',
+          'OCR_EMPTY'
+        );
       }
 
-      // Combine OCR text with any manually typed claim
+      // Scrub OCR text before returning or forwarding
       if (ocrText && ocrText.trim()) {
+        scrubbedOcrText = zdrScrubber.scrub(ocrText);
         claimText = claimText
           ? `${ocrText}\n\nAdditional context: ${claimText}`
           : ocrText;
@@ -85,36 +85,64 @@ router.post('/verify', handleUpload, async (req, res) => {
     }
 
     // Run Zero-Data-Retention (ZDR) PHI Scrubber pass before validation or dispatch
+    const phiCheck = zdrScrubber.detectPhi(claimText);
+    if (phiCheck.hasPhi) {
+      console.warn(`[${requestId}] ⚠️ PHI detected and scrubbed: ${phiCheck.categories.join(', ')}`);
+    }
     claimText = zdrScrubber.scrub(claimText);
 
     // Validate we have something to check
     if (!claimText) {
-      return res.status(400).json({
-        error: 'Please provide a claim text or upload an image containing medical claims.'
-      });
+      return errorResponse(res, 400,
+        'Please provide a claim text or upload an image containing medical claims.',
+        'EMPTY_CLAIM'
+      );
     }
 
     if (claimText.length < 10) {
-      return res.status(400).json({
-        error: 'Claim is too short. Please provide a more detailed medical claim.'
-      });
+      return errorResponse(res, 400,
+        'Claim is too short. Please provide a more detailed medical claim.',
+        'CLAIM_TOO_SHORT'
+      );
     }
 
-    console.log(`🧪 Fact-checking claim (${claimText.length} chars)...`);
+    // Limit claim length to prevent token overflow
+    if (claimText.length > 5000) {
+      claimText = claimText.slice(0, 5000) + '... [truncated]';
+    }
 
-    // Step 2: Parallel data fetch from all 5 databases
+    console.log(`[${requestId}] 🧪 Fact-checking claim (${claimText.length} chars)...`);
+
+    // Step 2: Parallel data fetch from all 5 databases with circuit breakers
     const [whoData, healthfinderData, pubmedData, trialsData, fdaData] = await Promise.all([
-      queryWHOData(claimText).catch(() => []),
-      getHealthRecommendations(claimText).catch(() => []),
-      searchPubMed(claimText).catch(() => []),
-      searchClinicalTrials(claimText).catch(() => []),
-      searchFdaAlerts(claimText).catch(() => [])
+      withCircuitBreaker('who', () => queryWHOData(claimText)).catch((e) => {
+        console.warn(`[${requestId}] WHO query failed:`, e.message);
+        return [];
+      }),
+      withCircuitBreaker('healthfinder', () => getHealthRecommendations(claimText)).catch((e) => {
+        console.warn(`[${requestId}] Healthfinder query failed:`, e.message);
+        return [];
+      }),
+      withCircuitBreaker('pubmed', () => searchPubMed(claimText)).catch((e) => {
+        console.warn(`[${requestId}] PubMed query failed:`, e.message);
+        return [];
+      }),
+      withCircuitBreaker('clinicaltrials', () => searchClinicalTrials(claimText)).catch((e) => {
+        console.warn(`[${requestId}] ClinicalTrials query failed:`, e.message);
+        return [];
+      }),
+      withCircuitBreaker('openfda', () => searchFdaAlerts(claimText)).catch((e) => {
+        console.warn(`[${requestId}] OpenFDA query failed:`, e.message);
+        return [];
+      })
     ]);
 
-    console.log(`📊 WHO: ${whoData.length} | Healthfinder: ${healthfinderData.length} | PubMed: ${pubmedData.length} | ClinicalTrials: ${trialsData.length} | OpenFDA: ${fdaData.length}`);
+    console.log(`[${requestId}] 📊 WHO: ${whoData.length} | Healthfinder: ${healthfinderData.length} | PubMed: ${pubmedData.length} | ClinicalTrials: ${trialsData.length} | OpenFDA: ${fdaData.length}`);
 
     // Step 3: Run Gemini fact-check with the deep-science evidence base
-    const factCheckResult = await factCheckClaim(claimText, whoData, healthfinderData, pubmedData, trialsData, fdaData);
+    const factCheckResult = await withCircuitBreaker('gemini', () =>
+      factCheckClaim(claimText, whoData, healthfinderData, pubmedData, trialsData, fdaData)
+    );
 
     // Step 4: Assemble full response
     const processingTime = Date.now() - startTime;
@@ -125,8 +153,9 @@ router.post('/verify', handleUpload, async (req, res) => {
 
     res.json({
       success: true,
-      claim: claimText.slice(0, 500), // Truncate for security
-      ocrExtracted: imageProvided ? ocrText : null,
+      requestId,
+      claim: claimText.slice(0, 500),
+      ocrExtracted: imageProvided ? scrubbedOcrText : null,
       imageProvided,
       verdict: factCheckResult,
       sources: {
@@ -158,18 +187,65 @@ router.post('/verify', handleUpload, async (req, res) => {
           'OpenFDA Safety Recalls',
           modelFriendlyName
         ],
-        timestamp: new Date().toISOString()
+        timestamp: new Date().toISOString(),
+        circuitBreakers: {
+          who: circuitBreakers.who.getState().state,
+          healthfinder: circuitBreakers.healthfinder.getState().state,
+          pubmed: circuitBreakers.pubmed.getState().state,
+          clinicaltrials: circuitBreakers.clinicaltrials.getState().state,
+          openfda: circuitBreakers.openfda.getState().state,
+          gemini: circuitBreakers.gemini.getState().state
+        }
       }
     });
 
   } catch (err) {
-    console.error('❌ Verify route error:', err.message);
-    const message = err.response?.data?.error?.message 
-      || err.response?.data?.message 
-      || err.message 
-      || 'Unknown error';
-    res.status(500).json({ error: `Verification failed: ${message}` });
+    console.error(`[${requestId}] ❌ Verify route error:`, err.message);
+
+    const errMsg = (err.message || '').toLowerCase();
+    let status = 500;
+    let code = 'INTERNAL_ERROR';
+    let safeMessage = 'Verification failed due to an internal error. Please try again later.';
+
+    if (errMsg.includes('circuit breaker open') || errMsg.includes('circuit breaker half_open')) {
+      status = 503;
+      code = 'SERVICE_UNAVAILABLE';
+      safeMessage = 'Verification service is temporarily unavailable. Please try again shortly.';
+    } else if (errMsg.includes('timeout') || err.code === 'ECONNABORTED') {
+      status = 504;
+      code = 'GATEWAY_TIMEOUT';
+      safeMessage = 'Verification timed out while contacting the upstream AI service. Please try again.';
+    } else if (errMsg.includes('api key') || errMsg.includes('authentication')) {
+      status = 500;
+      code = 'CONFIGURATION_ERROR';
+      safeMessage = 'Verification service configuration error.';
+    }
+
+    const detailedMessage = process.env.NODE_ENV === 'development'
+      ? `Verification failed: ${err.response?.data?.error?.message || err.response?.data?.message || err.message || 'Unknown error'}`
+      : safeMessage;
+
+    return errorResponse(res, status, detailedMessage, code);
   }
+});
+
+// Health check endpoint for this route
+router.get('/verify/health', (req, res) => {
+  res.json({
+    success: true,
+    service: 'verify',
+    status: 'healthy',
+    circuitBreakers: {
+      who: circuitBreakers.who.getState().state,
+      healthfinder: circuitBreakers.healthfinder.getState().state,
+      pubmed: circuitBreakers.pubmed.getState().state,
+      clinicaltrials: circuitBreakers.clinicaltrials.getState().state,
+      openfda: circuitBreakers.openfda.getState().state,
+      gemini: circuitBreakers.gemini.getState().state,
+      mistral: circuitBreakers.mistral.getState().state
+    },
+    timestamp: new Date().toISOString()
+  });
 });
 
 module.exports = router;

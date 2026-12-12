@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { API_BASE, parseJsonSafe } from '../utils/api';
 
 export default function LoginModal({ isOpen, onClose, onLoginSuccess, theme, onToggleTheme }) {
   const [step, setStep] = useState('email'); // 'email' | 'name' | 'otp'
@@ -8,18 +9,31 @@ export default function LoginModal({ isOpen, onClose, onLoginSuccess, theme, onT
   const [isNewUser, setIsNewUser] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
+  const [notice, setNotice] = useState(null);
   const [resendTimer, setResendTimer] = useState(0);
   const [isGoogleLoaded, setIsGoogleLoaded] = useState(false);
 
+  const onLoginSuccessRef = useRef(onLoginSuccess);
+  onLoginSuccessRef.current = onLoginSuccess;
+
   useEffect(() => {
-    let timer;
-    if (resendTimer > 0) {
-      timer = setInterval(() => {
-        setResendTimer(prev => prev - 1);
-      }, 1000);
-    }
+    if (resendTimer <= 0) return;
+    const timer = setInterval(() => {
+      setResendTimer(prev => (prev > 1 ? prev - 1 : 0));
+    }, 1000);
     return () => clearInterval(timer);
   }, [resendTimer]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape' && !loading) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, loading, onClose]);
 
   useEffect(() => {
     if (!isOpen) {
@@ -28,20 +42,44 @@ export default function LoginModal({ isOpen, onClose, onLoginSuccess, theme, onT
       setOtp('');
       setName('');
       setError(null);
+      setNotice(null);
       setLoading(false);
       return;
     }
 
-    const clientIdEnv = import.meta.env.VITE_GOOGLE_CLIENT_ID || '1047648356984-mockclientid.apps.googleusercontent.com';
+    const clientIdEnv = import.meta.env.VITE_GOOGLE_CLIENT_ID;
+    if (!clientIdEnv) return;
+
     const scriptId = 'google-gsi-client';
     const existingScript = document.getElementById(scriptId);
+    let initTimer = null;
+
+    const handleCredentialCallback = async (response) => {
+      setLoading(true);
+      setError(null);
+      setNotice(null);
+      try {
+        const res = await fetch(`${API_BASE}/auth/google`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ credential: response.credential })
+        });
+        const data = await parseJsonSafe(res);
+        if (!res.ok) throw new Error(data.error || 'Failed to authenticate with Google');
+        onLoginSuccessRef.current(data.user, data.token);
+      } catch (err) {
+        setError(err.message || 'Google verification failed.');
+      } finally {
+        setLoading(false);
+      }
+    };
 
     const initGoogleSignIn = () => {
-      if (!window.google) return;
+      if (!window.google?.accounts?.id) return;
       try {
         window.google.accounts.id.initialize({
           client_id: clientIdEnv,
-          callback: handleGoogleCredentialResponse,
+          callback: handleCredentialCallback,
           auto_select: false
         });
         setIsGoogleLoaded(true);
@@ -57,26 +95,36 @@ export default function LoginModal({ isOpen, onClose, onLoginSuccess, theme, onT
       script.async = true;
       script.defer = true;
       script.onload = initGoogleSignIn;
-      script.onerror = () => setError('Unable to load Google Authentication client.');
+      script.onerror = () => {
+        script.remove();
+        setIsGoogleLoaded(false);
+        setError('Unable to load Google Authentication client. Please try again.');
+      };
       document.body.appendChild(script);
     } else {
-      setTimeout(initGoogleSignIn, 150);
+      initTimer = setTimeout(initGoogleSignIn, 150);
     }
-  }, [isOpen, theme]);
+
+    return () => {
+      if (initTimer) {
+        clearTimeout(initTimer);
+      }
+    };
+  }, [isOpen]);
 
   // Separate effect to render the google button when the container is available
   useEffect(() => {
-    if (isOpen && step === 'email' && !loading && isGoogleLoaded && window.google) {
+    if (isOpen && step === 'email' && !loading && isGoogleLoaded && window.google?.accounts?.id) {
       const renderBtn = () => {
         const container = document.getElementById('modal-google-signin-btn');
         if (container && window.google.accounts.id.renderButton) {
           container.innerHTML = ''; // clear before render
           window.google.accounts.id.renderButton(
             container,
-            { 
-              theme: theme === 'dark' ? 'dark' : 'filled_blue', 
-              size: 'large', 
-              width: Math.min(320, window.innerWidth - 64), 
+            {
+              theme: theme === 'dark' ? 'dark' : 'filled_blue',
+              size: 'large',
+              width: Math.min(320, window.innerWidth - 64),
               text: 'signin_with',
               shape: 'pill'
             }
@@ -91,41 +139,25 @@ export default function LoginModal({ isOpen, onClose, onLoginSuccess, theme, onT
 
   if (!isOpen) return null;
 
-  const handleGoogleCredentialResponse = async (response) => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await fetch('/api/auth/google', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ credential: response.credential })
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to authenticate with Google');
-      onLoginSuccess(data.user, data.token);
-    } catch (err) {
-      setError(err.message || 'Google verification failed.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
   const handleRequestOtp = async (e) => {
     e.preventDefault();
-    if (!email) return;
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail) return;
 
     setLoading(true);
     setError(null);
+    setNotice(null);
     try {
-      const res = await fetch('/api/auth/send-otp', {
+      const res = await fetch(`${API_BASE}/auth/send-otp`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email })
+        body: JSON.stringify({ email: trimmedEmail })
       });
 
-      const data = await res.json();
+      const data = await parseJsonSafe(res);
       if (!res.ok) throw new Error(data.error || 'Failed to generate security code');
 
+      setEmail(trimmedEmail);
       setIsNewUser(data.isNewUser);
       setResendTimer(60);
 
@@ -141,19 +173,38 @@ export default function LoginModal({ isOpen, onClose, onLoginSuccess, theme, onT
     }
   };
 
+  const handleNameSubmit = (e) => {
+    e.preventDefault();
+    const trimmedName = name.trim();
+    if (!trimmedName) {
+      setError('Please enter your full name.');
+      return;
+    }
+    setError(null);
+    setNotice(null);
+    setName(trimmedName);
+    setStep('otp');
+  };
+
   const handleVerifyOtp = async (e) => {
     e.preventDefault();
-    if (!otp) return;
+    const trimmedOtp = otp.trim();
+    if (!trimmedOtp) return;
 
     setLoading(true);
     setError(null);
+    setNotice(null);
     try {
-      const res = await fetch('/api/auth/verify-otp', {
+      const res = await fetch(`${API_BASE}/auth/verify-otp`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, otp, name })
+        body: JSON.stringify({
+          email: email.trim(),
+          otp: trimmedOtp,
+          name: name.trim()
+        })
       });
-      const data = await res.json();
+      const data = await parseJsonSafe(res);
       if (!res.ok) throw new Error(data.error || 'Verification failed');
       onLoginSuccess(data.user, data.token);
     } catch (err) {
@@ -167,16 +218,17 @@ export default function LoginModal({ isOpen, onClose, onLoginSuccess, theme, onT
     if (resendTimer > 0) return;
     setLoading(true);
     setError(null);
+    setNotice(null);
     try {
-      const res = await fetch('/api/auth/send-otp', {
+      const res = await fetch(`${API_BASE}/auth/send-otp`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email })
+        body: JSON.stringify({ email: email.trim() })
       });
-      const data = await res.json();
+      const data = await parseJsonSafe(res);
       if (!res.ok) throw new Error(data.error || 'Failed to resend code');
       setResendTimer(60);
-      setError('A new verification code has been dispatched to your inbox!');
+      setNotice('A new verification code has been dispatched to your inbox!');
     } catch (err) {
       setError(err.message || 'Failed to resend email.');
     } finally {
@@ -186,23 +238,33 @@ export default function LoginModal({ isOpen, onClose, onLoginSuccess, theme, onT
 
   return (
     <div className="fixed inset-0 z-[100] flex items-center justify-center bg-on-background/40 backdrop-blur-sm p-4 animate-fade-in-up" onClick={onClose}>
-      <div 
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="login-modal-title"
         className="bg-surface-container-lowest w-full max-w-md rounded-[32px] border border-outline/10 overflow-hidden flex flex-col relative"
         onClick={(e) => e.stopPropagation()}
       >
-        <button className="absolute top-4 right-4 text-on-surface-variant hover:text-on-surface text-xl" onClick={onClose} aria-label="Close modal">✕</button>
-        
+        <button type="button" className="absolute top-4 right-4 text-on-surface-variant hover:text-on-surface text-xl" onClick={onClose} aria-label="Close modal">✕</button>
+
         <div className="p-8 pb-4">
           <div className="flex items-center gap-3 mb-2">
             <span className="material-symbols-outlined text-primary text-3xl">verified_user</span>
-            <h1 className="font-headline text-3xl text-on-surface font-bold">Sign In</h1>
+            <h1 id="login-modal-title" className="font-headline text-3xl text-on-surface font-bold">Sign In</h1>
           </div>
           <p className="font-body text-sm text-on-surface-variant mb-6">Passwordless Secure Clinical Fact-Checking</p>
 
+          {notice && (
+            <div className="mb-6 p-4 text-sm font-body rounded-lg flex items-start gap-2 bg-surface-container-high text-primary border border-primary/20">
+              <span className="material-symbols-outlined mt-0.5">mark_email_read</span>
+              <span>{notice}</span>
+            </div>
+          )}
+
           {error && (
-            <div className={`mb-6 p-4 text-sm font-body rounded-lg flex items-start gap-2 ${error.includes('dispatched') ? 'bg-surface-container-high text-primary' : 'bg-error-container text-on-error-container'}`}>
-              <span className="material-symbols-outlined mt-0.5">{error.includes('dispatched') ? 'mark_email_read' : 'error'}</span>
-              {error}
+            <div className="mb-6 p-4 text-sm font-body rounded-lg flex items-start gap-2 bg-error-container text-on-error-container">
+              <span className="material-symbols-outlined mt-0.5">error</span>
+              <span>{error}</span>
             </div>
           )}
 
@@ -216,8 +278,9 @@ export default function LoginModal({ isOpen, onClose, onLoginSuccess, theme, onT
               {step === 'email' && (
                 <form onSubmit={handleRequestOtp} className="flex flex-col gap-4">
                   <div className="flex flex-col gap-1.5">
-                    <label className="font-body text-sm font-bold text-on-surface">Email Address</label>
-                    <input 
+                    <label htmlFor="login-email-input" className="font-body text-sm font-bold text-on-surface">Email Address</label>
+                    <input
+                      id="login-email-input"
                       type="email"
                       placeholder="e.g. aditya@medverify.org"
                       className="w-full bg-surface-container-lowest border border-outline-variant rounded-lg px-4 py-3 font-body focus:border-primary focus:ring-1 focus:ring-primary outline-none"
@@ -233,13 +296,14 @@ export default function LoginModal({ isOpen, onClose, onLoginSuccess, theme, onT
               )}
 
               {step === 'name' && (
-                <form onSubmit={(e) => { e.preventDefault(); setStep('otp'); }} className="flex flex-col gap-4">
+                <form onSubmit={handleNameSubmit} className="flex flex-col gap-4">
                   <div className="bg-surface-container-low p-4 rounded-lg font-body text-sm text-on-surface mb-2">
                     ✨ Welcome! Your email is not registered yet. Please enter your name to set up a free profile.
                   </div>
                   <div className="flex flex-col gap-1.5">
-                    <label className="font-body text-sm font-bold text-on-surface">Full Name</label>
-                    <input 
+                    <label htmlFor="login-name-input" className="font-body text-sm font-bold text-on-surface">Full Name</label>
+                    <input
+                      id="login-name-input"
                       type="text"
                       placeholder="Dr. Rajesh Kumar"
                       className="w-full bg-surface-container-lowest border border-outline-variant rounded-lg px-4 py-3 font-body focus:border-primary focus:ring-1 focus:ring-primary outline-none"
@@ -251,6 +315,17 @@ export default function LoginModal({ isOpen, onClose, onLoginSuccess, theme, onT
                   <button type="submit" className="bg-primary-container text-white py-3 rounded-full font-body font-medium hover:bg-primary-container/90 transition-colors w-full mt-2">
                     Next: Enter Security Code ➔
                   </button>
+                  <button
+                    type="button"
+                    className="text-secondary hover:text-primary transition-colors flex items-center gap-1 self-start font-body text-sm mt-1"
+                    onClick={() => {
+                      setError(null);
+                      setNotice(null);
+                      setStep('email');
+                    }}
+                  >
+                    <span className="material-symbols-outlined text-[16px]">arrow_back</span> Back
+                  </button>
                 </form>
               )}
 
@@ -260,8 +335,9 @@ export default function LoginModal({ isOpen, onClose, onLoginSuccess, theme, onT
                     ✉️ Security OTP code sent to <strong className="text-primary">{email}</strong>. Check your spam folder if not received.
                   </div>
                   <div className="flex flex-col gap-1.5">
-                    <label className="font-body text-sm font-bold text-on-surface">6-Digit Security Code</label>
-                    <input 
+                    <label htmlFor="login-otp-input" className="font-body text-sm font-bold text-on-surface">6-Digit Security Code</label>
+                    <input
+                      id="login-otp-input"
                       type="text"
                       maxLength="6"
                       placeholder="••••••"
@@ -276,17 +352,30 @@ export default function LoginModal({ isOpen, onClose, onLoginSuccess, theme, onT
                   </button>
 
                   <div className="flex justify-between items-center mt-2 font-body text-sm">
-                    <button type="button" className="text-secondary hover:text-primary transition-colors flex items-center gap-1" onClick={() => setStep(isNewUser ? 'name' : 'email')}>
+                    <button
+                      type="button"
+                      className="text-secondary hover:text-primary transition-colors flex items-center gap-1"
+                      onClick={() => {
+                        setError(null);
+                        setNotice(null);
+                        setStep(isNewUser ? 'name' : 'email');
+                      }}
+                    >
                       <span className="material-symbols-outlined text-[16px]">arrow_back</span> Back
                     </button>
-                    <button type="button" className={`transition-colors font-semibold ${resendTimer > 0 ? 'text-secondary/50 cursor-not-allowed' : 'text-primary hover:underline'}`} onClick={handleResendOtp} disabled={resendTimer > 0}>
+                    <button
+                      type="button"
+                      className={`transition-colors font-semibold ${resendTimer > 0 ? 'text-secondary/50 cursor-not-allowed' : 'text-primary hover:underline'}`}
+                      onClick={handleResendOtp}
+                      disabled={resendTimer > 0}
+                    >
                       {resendTimer > 0 ? `Resend Code (${resendTimer}s)` : 'Resend Code'}
                     </button>
                   </div>
                 </form>
               )}
 
-              {step === 'email' && (
+              {step === 'email' && import.meta.env.VITE_GOOGLE_CLIENT_ID && (
                 <>
                   <div className="flex items-center my-6">
                     <div className="flex-1 border-t border-outline-variant/60"></div>
@@ -302,7 +391,7 @@ export default function LoginModal({ isOpen, onClose, onLoginSuccess, theme, onT
           )}
         </div>
         <div className="bg-surface-container-low p-4 text-center font-body text-xs text-secondary border-t border-outline-variant/60 flex items-center justify-center gap-2">
-            <span className="material-symbols-outlined text-[14px]">lock</span> HIPAA secured. Zero data retention policies active.
+          <span className="material-symbols-outlined text-[14px]">lock</span> HIPAA secured. Zero data retention policies active.
         </div>
       </div>
     </div>

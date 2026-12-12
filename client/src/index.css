@@ -35,7 +35,7 @@
 
   --color-background: #fef8f5;
   --color-on-background: #1d1b1a;
-  
+
   --color-surface: #fef8f5;
   --color-surface-dim: #ded9d6;
   --color-surface-bright: #fef8f5;
@@ -66,13 +66,55 @@
   --radius-full: 9999px;
 
   --shadow-soft: 0 4px 20px rgba(58, 48, 42, 0.05);
+  --shadow-float: 0 12px 36px rgba(58, 48, 42, 0.14);
 
   --animate-fade-in-up: fadeInUp 0.4s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  --animate-shimmer: shimmer 4s linear infinite;
 }
 
 @keyframes fadeInUp {
   from { opacity: 0; transform: translateY(16px); }
   to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes shimmer {
+  0% { background-position: 0% 50%; }
+  100% { background-position: 200% 50%; }
+}
+
+@utility text-label-md {
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+}
+
+.text-gradient-primary {
+  background-image: linear-gradient(90deg, var(--color-primary), var(--color-primary-container), var(--color-primary));
+  background-size: 200% auto;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+}
+
+.custom-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-outline-variant) transparent;
+}
+.custom-scrollbar::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.custom-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+.custom-scrollbar::-webkit-scrollbar-thumb {
+  background-color: var(--color-outline-variant);
+  border-radius: 9999px;
+}
+.custom-scrollbar::-webkit-scrollbar-thumb:hover {
+  background-color: var(--color-outline);
 }
 
 /* Smooth transitions for theme toggle on structural elements */
@@ -125,7 +167,7 @@ body, header, footer, main, .bg-surface, .bg-surface-container, .bg-surface-cont
 
   --color-background: #141312;
   --color-on-background: #e5e2e0;
-  
+
   --color-surface: #141312;
   --color-surface-dim: #141312;
   --color-surface-bright: #3a3937;
@@ -144,18 +186,20 @@ body, header, footer, main, .bg-surface, .bg-surface-container, .bg-surface-cont
   --color-inverse-surface: #e5e2e0;
   --color-inverse-on-surface: #32302e;
   --color-inverse-primary: #006b58;
+
+  --shadow-soft: 0 4px 20px rgba(0, 0, 0, 0.3);
+  --shadow-float: 0 12px 36px rgba(0, 0, 0, 0.45);
 }
 
 body {
-    background-color: var(--color-background);
-    color: var(--color-on-background);
+  background-color: var(--color-background);
+  color: var(--color-on-background);
 }
 ::selection {
-    background-color: var(--color-primary-container);
-    color: var(--color-on-primary-container);
+  background-color: var(--color-primary-container);
+  color: var(--color-on-primary-container);
 }
 ::-webkit-scrollbar { width: 8px; }
 ::-webkit-scrollbar-track { background: var(--color-surface-container-low); }
 ::-webkit-scrollbar-thumb { background: var(--color-outline-variant); border-radius: 4px; }
 ::-webkit-scrollbar-thumb:hover { background: var(--color-outline); }
-

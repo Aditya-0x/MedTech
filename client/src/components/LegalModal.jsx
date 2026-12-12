@@ -1,6 +1,17 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 
 export default function LegalModal({ doc, onClose }) {
+  useEffect(() => {
+    if (!doc) return;
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [doc, onClose]);
+
   if (!doc) return null;
 
   const isPrivacy = doc === 'privacy';
@@ -8,14 +19,21 @@ export default function LegalModal({ doc, onClose }) {
   return (
     <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
       <div className="absolute inset-0 bg-background/60 backdrop-blur-sm" onClick={onClose}></div>
-      <div className="relative w-full max-w-3xl bg-surface-container-lowest border border-outline-variant rounded-3xl shadow-float flex flex-col max-h-[85vh] animate-fade-in-up">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="legal-modal-title"
+        className="relative w-full max-w-3xl bg-surface-container-lowest border border-outline-variant rounded-3xl shadow-float flex flex-col max-h-[85vh] animate-fade-in-up"
+      >
         <div className="flex justify-between items-center p-6 border-b border-outline-variant/40">
-          <h2 className="font-headline text-3xl text-on-surface">
+          <h2 id="legal-modal-title" className="font-headline text-3xl text-on-surface">
             {isPrivacy ? 'Privacy Policy' : 'Terms of Service'}
           </h2>
-          <button 
+          <button
+            type="button"
             onClick={onClose}
             className="w-10 h-10 flex items-center justify-center rounded-full hover:bg-surface-variant text-on-surface-variant transition-colors"
+            aria-label="Close legal modal"
           >
             <span className="material-symbols-outlined">close</span>
           </button>
@@ -54,7 +72,8 @@ export default function LegalModal({ doc, onClose }) {
           )}
         </div>
         <div className="p-6 border-t border-outline-variant/40 bg-surface-container flex justify-end rounded-b-3xl">
-          <button 
+          <button
+            type="button"
             onClick={onClose}
             className="bg-primary text-on-primary px-8 py-2.5 rounded-xl font-bold hover:bg-on-primary-fixed-variant transition-colors"
           >

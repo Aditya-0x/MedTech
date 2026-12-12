@@ -1,95 +1,128 @@
 const express = require('express');
 const router = express.Router();
-const multer = require('multer');
 const { analyzeGenericMedicine } = require('../services/genericDrugService');
-const { locatePharmacies } = require('../services/pharmacyLocator');
+const { locatePharmaciesOla, locatePharmaciesOSM } = require('../services/pharmacyLocator');
 const zdrScrubber = require('../utils/zdrScrubber');
+const { withCircuitBreaker, circuitBreakers } = require('../utils/circuitBreaker');
+const { createImageUploadMiddleware } = require('../middleware/imageUpload');
 
-// Multer in-memory storage configuration
-const storage = multer.memoryStorage();
-const upload = multer({
-  storage,
-  limits: { fileSize: 10 * 1024 * 1024 }, // 10MB limit
-  fileFilter: (req, file, cb) => {
-    const allowed = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif'];
-    if (allowed.includes(file.mimetype)) {
-      cb(null, true);
-    } else {
-      cb(new Error('Unsupported format. Please upload a JPG, JPEG, PNG, WEBP, or GIF prescription/medicine image.'), false);
-    }
-  }
-});
+const handleUpload = createImageUploadMiddleware(
+  'Unsupported format. Please upload a JPG, JPEG, PNG, WEBP, or GIF prescription/medicine image.'
+);
 
-const uploadSingle = upload.single('image');
-
-// Graceful Multer error interceptor
-const handleUpload = (req, res, next) => {
-  uploadSingle(req, res, (err) => {
-    if (err) {
-      if (err.code === 'LIMIT_FILE_SIZE') {
-        return res.status(413).json({ error: 'Image exceeds size limit. Please upload an image smaller than 10MB.' });
-      }
-      return res.status(400).json({ error: err.message });
-    }
-    next();
+function errorResponse(res, status, message, code, details = null) {
+  return res.status(status).json({
+    success: false,
+    error: message,
+    code,
+    ...(details && { details }),
+    timestamp: new Date().toISOString()
   });
-};
+}
 
 /**
  * POST /api/generic/analyze
- * Body: { brandSearch?: string, latitude?: string, longitude?: string }
+ * Body: { brandSearch?: string, latitude?: string|number, longitude?: string|number }
  * File: image? (multipart prescription/medicine box)
  * Returns: Mapped generic drug synthesis report and sorted pharmacies list
  */
 router.post('/generic/analyze', handleUpload, async (req, res) => {
   const startTime = Date.now();
+  const requestId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 11)}`;
 
   try {
-    let brandSearch = req.body?.brandSearch?.trim() || '';
-    const latitude = parseFloat(req.body?.latitude);
-    const longitude = parseFloat(req.body?.longitude);
+    if (req.body?.brandSearch !== undefined && typeof req.body.brandSearch !== 'string') {
+      return errorResponse(res, 400, 'Brand search query must be a valid string.', 'INVALID_INPUT');
+    }
 
-    // Apply HIPAA compliant ZDR pass if searching by manual string
+    let brandSearch = req.body?.brandSearch?.trim() || '';
+
+    const rawLat = req.body?.latitude;
+    const rawLng = req.body?.longitude;
+    const hasLat = rawLat !== undefined && rawLat !== null && String(rawLat).trim() !== '';
+    const hasLng = rawLng !== undefined && rawLng !== null && String(rawLng).trim() !== '';
+
+    if (hasLat !== hasLng) {
+      return errorResponse(res, 400,
+        'Both latitude and longitude must be provided together.',
+        'INVALID_COORDINATES'
+      );
+    }
+
+    let hasCoordinates = false;
+    let latitude = null;
+    let longitude = null;
+
+    if (hasLat && hasLng) {
+      latitude = Number(rawLat);
+      longitude = Number(rawLng);
+      if (
+        !Number.isFinite(latitude) ||
+        !Number.isFinite(longitude) ||
+        latitude < -90 || latitude > 90 ||
+        longitude < -180 || longitude > 180
+      ) {
+        return errorResponse(res, 400,
+          'Invalid coordinates. Latitude must be -90 to 90, longitude -180 to 180.',
+          'INVALID_COORDINATES'
+        );
+      }
+      hasCoordinates = true;
+    }
+
+    // Apply HIPAA-compliant ZDR pass if searching by manual string
     if (brandSearch) {
       brandSearch = zdrScrubber.scrub(brandSearch);
     }
 
     if (!req.file && !brandSearch) {
-      return res.status(400).json({
-        error: 'Please upload an image of a prescription/medicine or enter a brand name to search.'
-      });
+      return errorResponse(res, 400,
+        'Please upload an image of a prescription/medicine or enter a brand name to search.',
+        'MISSING_INPUT'
+      );
     }
 
-    console.log(`🧪 TruMeds Analysis started... User Lat: ${latitude || 'N/A'}, Lng: ${longitude || 'N/A'}`);
+    console.log(`[${requestId}] 🧪 TruMeds Analysis started (${hasCoordinates ? 'with location' : 'no location'})`);
 
-    // Step 1: Call Gemini Vision OCR / Text Drug Analyzer
-    let genericReport = null;
-    try {
-      genericReport = await analyzeGenericMedicine({
-        imageBuffer: req.file ? req.file.buffer : null,
-        mimeType: req.file ? req.file.mimetype : null,
-        brandSearch: req.file ? null : brandSearch
-      });
-    } catch (apiErr) {
-      console.error('❌ Generic Drug mapping service error:', apiErr.message);
-      return res.status(500).json({
-        error: `Failed to map generic drug: ${apiErr.message}`
-      });
+    // Step 1: Call Gemini Vision OCR / Text Drug Analyzer with circuit breaker
+    // Let 503/504/API-key errors propagate to the outer catch block
+    const genericReport = await withCircuitBreaker('gemini', () => analyzeGenericMedicine({
+      imageBuffer: req.file ? req.file.buffer : null,
+      mimeType: req.file ? req.file.mimetype : null,
+      brandSearch: req.file ? null : brandSearch
+    }));
+
+    if (!genericReport.genericName || genericReport.genericName.toLowerCase().includes('unknown')) {
+      console.warn(`[${requestId}] ⚠️ Generic formulation was not resolved`);
     }
 
-    // Step 2: Fetch and sort nearby pharmacies using coordinates (or default to Bangalore fallbacks if not provided)
+    // Step 2: Fetch and sort nearby pharmacies using coordinates with circuit breakers (Ola -> OSM)
     let pharmacies = [];
-    try {
-      pharmacies = await locatePharmacies(latitude, longitude);
-    } catch (locatorErr) {
-      console.error('⚠️ Locator service fell back:', locatorErr.message);
+    if (hasCoordinates) {
+      try {
+        pharmacies = await withCircuitBreaker('olamaps', () => locatePharmaciesOla(latitude, longitude, 20000));
+      } catch (locatorErr) {
+        console.warn(`[${requestId}] ⚠️ Ola Maps locator failed, trying OSM fallback:`, locatorErr.message);
+      }
+
+      if (!pharmacies || pharmacies.length === 0) {
+        try {
+          pharmacies = await withCircuitBreaker('osm', () => locatePharmaciesOSM(latitude, longitude, 20000));
+        } catch (osmErr) {
+          console.error(`[${requestId}] ❌ OSM pharmacy locator failed:`, osmErr.message);
+          pharmacies = [];
+        }
+      }
+    } else {
+      console.log(`[${requestId}] ℹ️ No coordinates provided, skipping pharmacy lookup`);
     }
 
     const duration = Date.now() - startTime;
-    console.log(`✅ TruMeds analysis complete in ${duration}ms! Found ${pharmacies.length} shops.`);
+    console.log(`[${requestId}] ✅ TruMeds analysis complete in ${duration}ms! Found ${pharmacies.length} shops.`);
 
     res.json({
       success: true,
+      requestId,
       report: {
         brandName: genericReport.brandName,
         genericName: genericReport.genericName,
@@ -103,7 +136,7 @@ router.post('/generic/analyze', handleUpload, async (req, res) => {
         imageProvided: !!req.file,
         modelUsed: genericReport._modelUsed || 'Google Gemini Pro'
       },
-      pharmacies: pharmacies,
+      pharmacies,
       meta: {
         processingTimeMs: duration,
         timestamp: new Date().toISOString()
@@ -111,9 +144,48 @@ router.post('/generic/analyze', handleUpload, async (req, res) => {
     });
 
   } catch (err) {
-    console.error('❌ Generic route exception:', err.message);
-    res.status(500).json({ error: `Analysis failed: ${err.message}` });
+    console.error(`[${requestId}] ❌ Generic route exception:`, err.message);
+
+    const errMsg = (err.message || '').toLowerCase();
+    let status = 500;
+    let code = 'DRUG_ANALYSIS_FAILED';
+    let safeMessage = 'Failed to analyze medication. Please try again later.';
+
+    if (errMsg.includes('circuit breaker open') || errMsg.includes('circuit breaker half_open')) {
+      status = 503;
+      code = 'SERVICE_UNAVAILABLE';
+      safeMessage = 'Medication analysis service is temporarily unavailable. Please try again shortly.';
+    } else if (errMsg.includes('timeout') || err.code === 'ECONNABORTED') {
+      status = 504;
+      code = 'GATEWAY_TIMEOUT';
+      safeMessage = 'Medication analysis timed out. Please try again.';
+    } else if (errMsg.includes('api key') || errMsg.includes('authentication')) {
+      status = 500;
+      code = 'CONFIGURATION_ERROR';
+      safeMessage = 'Medication analysis service configuration error.';
+    }
+
+    const responseMsg = process.env.NODE_ENV === 'development'
+      ? `Analysis failed: ${err.message}`
+      : safeMessage;
+
+    return errorResponse(res, status, responseMsg, code);
   }
+});
+
+// Health check for generic service
+router.get('/generic/health', (req, res) => {
+  res.json({
+    success: true,
+    service: 'generic',
+    status: 'healthy',
+    circuitBreakers: {
+      gemini: circuitBreakers.gemini.getState().state,
+      olamaps: circuitBreakers.olamaps.getState().state,
+      osm: circuitBreakers.osm.getState().state
+    },
+    timestamp: new Date().toISOString()
+  });
 });
 
 module.exports = router;

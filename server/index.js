@@ -2,23 +2,113 @@ const path = require('path');
 require('dotenv').config({ path: path.resolve(__dirname, '.env') });
 const express = require('express');
 const cors = require('cors');
-const { connectDB } = require('./config/db');
+const rateLimit = require('express-rate-limit');
+const { connectDB, checkDbHealth } = require('./config/db');
 const verifyRouter = require('./routes/verify');
 const { router: authRouter } = require('./routes/auth');
 const historyRouter = require('./routes/history');
 const genericRouter = require('./routes/generic');
 const securityHeaders = require('./middleware/securityHeaders');
+const { getCircuitBreakerHealth } = require('./utils/circuitBreaker');
 
-// Connect to MongoDB
-connectDB();
+// Connect to PostgreSQL asynchronously on startup
+connectDB().catch((err) => {
+  console.error('Startup DB connection error:', err.message);
+});
 
 const app = express();
 const PORT = process.env.PORT || 5000;
 
-// Middleware
-app.use(securityHeaders); // Strict HIPAA security and dynamic CSP nonces
-app.use(cors()); // Allow all for Vercel production hosting
+// Trust first reverse proxy (Vercel, AWS ALB, Nginx) for accurate rate-limit IPs
+app.set('trust proxy', 1);
+app.disable('x-powered-by');
+
+// Security headers & dynamic CSP
+app.use(securityHeaders);
+
+// Build allowed CORS origins from ALLOWED_ORIGINS, Vercel deployment host, or dev defaults
+function buildAllowedOrigins() {
+  const origins = new Set();
+
+  if (process.env.ALLOWED_ORIGINS) {
+    process.env.ALLOWED_ORIGINS
+      .split(',')
+      .map(o => o.trim().replace(/\/+$/, ''))
+      .filter(Boolean)
+      .forEach(o => origins.add(o));
+  }
+
+  if (process.env.VERCEL_URL) {
+    origins.add(`https://${process.env.VERCEL_URL.replace(/^https?:\/\//, '').replace(/\/+$/, '')}`);
+  }
+  if (process.env.VERCEL_PROJECT_PRODUCTION_URL) {
+    origins.add(`https://${process.env.VERCEL_PROJECT_PRODUCTION_URL.replace(/^https?:\/\//, '').replace(/\/+$/, '')}`);
+  }
+
+  if (origins.size === 0 && process.env.NODE_ENV !== 'production') {
+    origins.add('http://localhost:5173');
+    origins.add('http://localhost:3000');
+    origins.add('http://localhost:5000');
+  }
+
+  return origins;
+}
+
+const allowedOrigins = buildAllowedOrigins();
+
+app.use(cors((req, callback) => {
+  const origin = req.headers.origin;
+  if (!origin) {
+    return callback(null, { origin: true, credentials: true });
+  }
+
+  const normalizedOrigin = origin.trim().replace(/\/+$/, '');
+  const host = req.headers.host;
+  const isSameOrigin = host && (normalizedOrigin === `https://${host}` || normalizedOrigin === `http://${host}`);
+
+  if (isSameOrigin || allowedOrigins.has(normalizedOrigin)) {
+    return callback(null, {
+      origin: true,
+      credentials: true,
+      methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+      allowedHeaders: ['Content-Type', 'Authorization']
+    });
+  }
+
+  return callback(new Error('Not allowed by CORS'));
+}));
+
 app.use(express.json({ limit: '50mb' }));
+
+// Rate limiting
+const apiLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 100,
+  message: {
+    success: false,
+    error: 'Too many requests, please try again later.',
+    code: 'RATE_LIMIT_EXCEEDED'
+  },
+  standardHeaders: true,
+  legacyHeaders: false
+});
+
+// Stricter rate limit for auth mutation endpoints (skip read-only session check GET /api/auth/me)
+const authLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  skip: (req) => req.method === 'GET' && (req.path === '/me' || req.originalUrl.split('?')[0] === '/api/auth/me'),
+  message: {
+    success: false,
+    error: 'Too many authentication attempts, please try again later.',
+    code: 'AUTH_RATE_LIMIT_EXCEEDED'
+  },
+  standardHeaders: true,
+  legacyHeaders: false
+});
+
+app.use('/api/', apiLimiter);
+app.use('/api/auth/', authLimiter);
 
 // Routes
 app.use('/api', verifyRouter);
@@ -26,18 +116,138 @@ app.use('/api', authRouter);
 app.use('/api', historyRouter);
 app.use('/api', genericRouter);
 
-// Health check
-app.get('/health', (req, res) => {
-  res.json({ status: 'ok', message: 'Med-Verify API is running', timestamp: new Date().toISOString() });
+// Health check with dependency status
+app.get('/health', async (req, res) => {
+  const dbHealth = await checkDbHealth();
+  const circuitBreakerHealth = getCircuitBreakerHealth();
+
+  const isHealthy = dbHealth.status === 'healthy';
+  const statusCode = isHealthy ? 200 : 503;
+
+  res.status(statusCode).json({
+    status: isHealthy ? 'ok' : 'degraded',
+    message: 'Med-Verify API is running',
+    timestamp: new Date().toISOString(),
+    dependencies: {
+      database: dbHealth,
+      circuitBreakers: circuitBreakerHealth
+    }
+  });
 });
 
-// Error handler
+// API info endpoint
+app.get('/api', (req, res) => {
+  res.json({
+    name: 'Med-Verify API',
+    version: '1.0.0',
+    description: 'Clinical fact-checking and evidence synthesis API',
+    endpoints: {
+      verify: 'POST /api/verify',
+      auth: {
+        register: 'POST /api/auth/register',
+        login: 'POST /api/auth/login',
+        sendOtp: 'POST /api/auth/send-otp',
+        verifyOtp: 'POST /api/auth/verify-otp',
+        google: 'POST /api/auth/google',
+        me: 'GET /api/auth/me'
+      },
+      history: {
+        list: 'GET /api/history',
+        save: 'POST /api/history',
+        delete: 'DELETE /api/history/:id'
+      },
+      generic: {
+        analyze: 'POST /api/generic/analyze'
+      }
+    }
+  });
+});
+
+// JSON 404 handler for unmatched /api routes
+app.use('/api', (req, res) => {
+  res.status(404).json({
+    success: false,
+    error: `API endpoint not found: ${req.method} ${req.originalUrl.split('?')[0]}`,
+    code: 'NOT_FOUND'
+  });
+});
+
+// Global error handler
 app.use((err, req, res, next) => {
   console.error('Server error:', err.message);
-  res.status(500).json({ error: err.message || 'Internal server error' });
+
+  // Malformed JSON request body
+  if (err.type === 'entity.parse.failed' || (err instanceof SyntaxError && err.status === 400 && 'body' in err)) {
+    return res.status(400).json({
+      success: false,
+      error: 'Malformed JSON request body',
+      code: 'INVALID_JSON'
+    });
+  }
+
+  // Request body too large
+  if (err.type === 'entity.too.large') {
+    return res.status(413).json({
+      success: false,
+      error: 'Request payload too large',
+      code: 'PAYLOAD_TOO_LARGE'
+    });
+  }
+
+  // CORS errors
+  if (err.message === 'Not allowed by CORS') {
+    return res.status(403).json({
+      success: false,
+      error: 'CORS policy violation',
+      code: 'CORS_ERROR'
+    });
+  }
+
+  // Multer errors
+  if (err.name === 'MulterError') {
+    return res.status(400).json({
+      success: false,
+      error: err.message,
+      code: 'UPLOAD_ERROR'
+    });
+  }
+
+  // JWT errors
+  if (err.name === 'JsonWebTokenError' || err.name === 'TokenExpiredError') {
+    return res.status(401).json({
+      success: false,
+      error: 'Invalid or expired token',
+      code: 'TOKEN_ERROR'
+    });
+  }
+
+  // Prisma errors
+  if (err.code === 'P2002') {
+    return res.status(409).json({
+      success: false,
+      error: 'A record with this value already exists',
+      code: 'DUPLICATE_ENTRY'
+    });
+  }
+
+  if (err.code === 'P2025') {
+    return res.status(404).json({
+      success: false,
+      error: 'Record not found',
+      code: 'NOT_FOUND'
+    });
+  }
+
+  res.status(500).json({
+    success: false,
+    error: process.env.NODE_ENV === 'development'
+      ? err.message
+      : 'Internal server error',
+    code: 'INTERNAL_ERROR'
+  });
 });
 
-// Only listen if executed directly (not when imported as a serverless module by Vercel)
+// Only listen if executed directly (not when imported as a serverless module)
 if (require.main === module) {
   app.listen(PORT, () => {
     console.log(`\n🏥 Med-Verify API Server running on http://localhost:${PORT}`);
@@ -45,5 +255,5 @@ if (require.main === module) {
   });
 }
 
-// Export for Vercel serverless functions
+// Export for serverless deployment
 module.exports = app;

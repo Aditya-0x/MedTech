@@ -15,11 +15,28 @@ export default function Footer() {
               Truth in Medicine, Beautifully Verified.
             </div>
           </div>
-          
+
           <nav className="flex flex-wrap justify-center md:justify-end gap-x-8 gap-y-4">
-              <a className="font-body text-sm text-on-surface hover:text-primary hover:underline transition-all cursor-pointer font-medium" onClick={() => setLegalDoc('privacy')}>Privacy Policy</a>
-              <a className="font-body text-sm text-on-surface hover:text-primary hover:underline transition-all cursor-pointer font-medium" onClick={() => setLegalDoc('terms')}>Terms of Service</a>
-              <Link className="font-body text-sm text-on-surface hover:text-primary hover:underline transition-all cursor-pointer font-medium" to="/contact">Contact Support</Link>
+            <button
+              type="button"
+              className="font-body text-sm text-on-surface hover:text-primary hover:underline transition-all cursor-pointer font-medium bg-transparent border-0 p-0"
+              onClick={() => setLegalDoc('privacy')}
+            >
+              Privacy Policy
+            </button>
+            <button
+              type="button"
+              className="font-body text-sm text-on-surface hover:text-primary hover:underline transition-all cursor-pointer font-medium bg-transparent border-0 p-0"
+              onClick={() => setLegalDoc('terms')}
+            >
+              Terms of Service
+            </button>
+            <Link className="font-body text-sm text-on-surface hover:text-primary hover:underline transition-all cursor-pointer font-medium" to="/about">
+              About
+            </Link>
+            <Link className="font-body text-sm text-on-surface hover:text-primary hover:underline transition-all cursor-pointer font-medium" to="/contact">
+              Contact Support
+            </Link>
           </nav>
         </div>
       </footer>

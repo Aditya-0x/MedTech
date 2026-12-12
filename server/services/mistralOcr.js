@@ -1,157 +1,142 @@
 const axios = require('axios');
 const FormData = require('form-data');
+const { callWithModelFallback } = require('./geminiClient');
+
+const MIME_TO_FILENAME = {
+  'image/jpeg': 'screenshot.jpg',
+  'image/jpg': 'screenshot.jpg',
+  'image/png': 'screenshot.png',
+  'image/webp': 'screenshot.webp',
+  'image/gif': 'screenshot.gif',
+};
+
+function getFilenameForMime(mimeType) {
+  return MIME_TO_FILENAME[(mimeType || '').toLowerCase()] || 'screenshot.jpg';
+}
 
 /**
  * Secondary fallback: Use Google Gemini Multimodal Vision API to extract text from image
  */
 async function extractTextViaGemini(base64Image, mimeType) {
-  const apiKey = process.env.GOOGLE_API_KEY || process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    throw new Error('Missing Google/Gemini API key in environment variables.');
-  }
-
-  // We try gemini-3.5-flash and fallback models verified to be working
-  const models = ['gemini-3.5-flash', 'gemini-2.5-flash', 'gemini-3.1-flash-lite'];
-  let lastErr = null;
-
-  for (const model of models) {
-    try {
-      console.log(`🤖 OCR Gemini Fallback: Trying ${model}...`);
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
-      
-      const body = {
-        contents: [
+  try {
+    const { text } = await callWithModelFallback(
+      {
+        parts: [
           {
-            parts: [
-              {
-                inlineData: {
-                  mimeType: mimeType,
-                  data: base64Image
-                }
-              },
-              {
-                text: 'Extract ALL text from this image exactly as it appears. This is a screenshot containing medical or health claims. Return only the raw extracted text, preserving line breaks. Do not add any commentary or summary.'
-              }
-            ]
-          }
-        ]
-      };
-
-      const response = await axios.post(url, body, {
-        headers: { 'Content-Type': 'application/json' },
-        timeout: 25000
-      });
-
-      const text = response.data?.candidates?.[0]?.content?.parts?.[0]?.text;
-      if (text && text.trim()) {
-        console.log(`✅ Gemini OCR Fallback succeeded using ${model}`);
-        return text.trim();
-      }
-    } catch (err) {
-      console.warn(`⚠️ Gemini model ${model} failed in OCR fallback:`, err.response?.data?.error?.message || err.message);
-      lastErr = err;
-    }
+            inlineData: {
+              mimeType,
+              data: base64Image,
+            },
+          },
+          {
+            text: 'Extract ALL text from this image exactly as it appears. This is a screenshot containing medical or health claims. Return only the raw extracted text, preserving line breaks. Do not add any commentary or summary.',
+          },
+        ],
+        thinkingLevel: 'LOW',
+        maxOutputTokens: 32768,
+        timeout: 25000,
+      },
+      'OCR Gemini Fallback'
+    );
+    return text.trim();
+  } catch (err) {
+    throw new Error(`All OCR options (Mistral and Gemini fallback) failed. Last error: ${err.message}`);
   }
-
-  throw new Error(`All OCR options (Mistral and Gemini fallback) failed. Last error: ${lastErr?.message}`);
 }
 
 /**
- * Extracts text from an image buffer using Mistral OCR API (mistral-ocr-latest)
+ * Extracts text from an image buffer using Mistral OCR API (mistral-ocr-latest) with Pixtral & Gemini fallbacks
  * @param {Buffer} imageBuffer - Image file buffer
  * @param {string} mimeType - e.g. 'image/jpeg'
  * @returns {Promise<string>} - Extracted text
  */
 async function extractTextFromImage(imageBuffer, mimeType = 'image/jpeg') {
   const base64Image = imageBuffer.toString('base64');
-  const dataUri = `data:${mimeType};base64,${base64Image}`;
-  let fileId = null;
+  const mistralApiKey = process.env.MISTRAL_API_KEY;
 
-  // 1. Try Mistral OCR primary flow
-  try {
-    const formData = new FormData();
-    formData.append('file', imageBuffer, {
-      filename: 'screenshot.png',
-      contentType: mimeType
-    });
-    formData.append('purpose', 'ocr');
+  if (mistralApiKey && mistralApiKey.trim()) {
+    const dataUri = `data:${mimeType};base64,${base64Image}`;
+    let fileId = null;
 
-    console.log(`📤 Uploading screenshot to Mistral Storage...`);
-    const uploadResponse = await axios.post(
-      'https://api.mistral.ai/v1/files',
-      formData,
-      {
-        headers: {
-          'Authorization': `Bearer ${process.env.MISTRAL_API_KEY}`,
-          ...formData.getHeaders()
-        },
-        timeout: 30000
-      }
-    );
+    // 1. Try Mistral OCR primary flow
+    try {
+      const formData = new FormData();
+      formData.append('file', imageBuffer, {
+        filename: getFilenameForMime(mimeType),
+        contentType: mimeType
+      });
+      formData.append('purpose', 'ocr');
 
-    fileId = uploadResponse.data?.id;
-    if (!fileId) {
-      throw new Error('Failed to obtain file ID from Mistral Files storage');
-    }
-    console.log(`✅ File uploaded to Mistral. ID: ${fileId}`);
-
-    // Trigger OCR processing on the uploaded file
-    console.log(`🔍 Processing OCR on file ID: ${fileId}...`);
-    const response = await axios.post(
-      'https://api.mistral.ai/v1/ocr',
-      {
-        model: 'mistral-ocr-latest',
-        document: {
-          type: 'file',
-          file_id: fileId
+      console.log('📤 Uploading screenshot to Mistral Storage...');
+      const uploadResponse = await axios.post(
+        'https://api.mistral.ai/v1/files',
+        formData,
+        {
+          headers: {
+            'Authorization': `Bearer ${mistralApiKey}`,
+            ...formData.getHeaders()
+          },
+          timeout: 20000
         }
-      },
-      {
-        headers: {
-          'Authorization': `Bearer ${process.env.MISTRAL_API_KEY}`,
-          'Content-Type': 'application/json'
-        },
-        timeout: 30000
+      );
+
+      fileId = uploadResponse.data?.id;
+      if (!fileId) {
+        throw new Error('Failed to obtain file ID from Mistral Files storage');
       }
-    );
+      console.log(`✅ File uploaded to Mistral. ID: ${fileId}`);
 
-    // Extract text from OCR pages response
-    let ocrText = '';
-    if (response.data && response.data.pages && response.data.pages.length > 0) {
-      ocrText = response.data.pages.map(p => p.markdown || p.text || '').join('\n').trim();
-    } else if (response.data && response.data.text) {
-      ocrText = response.data.text.trim();
+      console.log(`🔍 Processing OCR on file ID: ${fileId}...`);
+      const response = await axios.post(
+        'https://api.mistral.ai/v1/ocr',
+        {
+          model: 'mistral-ocr-latest',
+          document: {
+            type: 'file',
+            file_id: fileId
+          }
+        },
+        {
+          headers: {
+            'Authorization': `Bearer ${mistralApiKey}`,
+            'Content-Type': 'application/json'
+          },
+          timeout: 25000
+        }
+      );
+
+      let ocrText = '';
+      if (Array.isArray(response.data?.pages) && response.data.pages.length > 0) {
+        ocrText = response.data.pages.map(p => p.markdown || p.text || '').join('\n').trim();
+      } else if (typeof response.data?.text === 'string') {
+        ocrText = response.data.text.trim();
+      }
+
+      if (ocrText) {
+        return ocrText;
+      }
+
+      console.log('⚠️ Mistral primary OCR returned empty text. Falling back to Pixtral chat...');
+    } catch (err) {
+      console.error('❌ Mistral OCR primary workflow error:', err.response?.data || err.message);
+    } finally {
+      if (fileId) {
+        await cleanupMistralFile(fileId, mistralApiKey);
+      }
     }
 
-    // Clean up temporary file from Mistral Storage asynchronously
-    if (fileId) {
-      cleanupMistralFile(fileId);
+    // 2. Try Mistral Pixtral vision chat completions
+    try {
+      console.log('🔄 Trying Mistral Pixtral Vision chat completions fallback...');
+      const pixtralText = await extractTextViaChat(dataUri, mistralApiKey);
+      if (pixtralText && pixtralText.trim()) {
+        return pixtralText.trim();
+      }
+    } catch (err) {
+      console.error('❌ Mistral Pixtral Vision chat fallback error:', err.response?.data || err.message);
     }
-
-    if (ocrText) {
-      return ocrText;
-    }
-    
-    console.log('⚠️ Mistral primary OCR returned empty text. Falling back to Pixtral chat...');
-
-  } catch (err) {
-    console.error('❌ Mistral OCR primary workflow error:', err.response?.data || err.message);
-    
-    // Clean up temporary file if upload succeeded but processing failed
-    if (fileId) {
-      cleanupMistralFile(fileId);
-    }
-  }
-
-  // 2. Try Mistral Pixtral vision chat completions
-  try {
-    console.log('🔄 Trying Mistral Pixtral Vision chat completions fallback...');
-    const pixtralText = await extractTextViaChat(dataUri);
-    if (pixtralText && pixtralText.trim()) {
-      return pixtralText.trim();
-    }
-  } catch (err) {
-    console.error('❌ Mistral Pixtral Vision chat fallback error:', err.response?.data || err.message);
+  } else {
+    console.warn('⚠️ MISTRAL_API_KEY not configured. Skipping Mistral OCR and using Gemini Vision fallback.');
   }
 
   // 3. Try Google Gemini Vision API fallback
@@ -172,15 +157,16 @@ async function extractTextFromImage(imageBuffer, mimeType = 'image/jpeg') {
 /**
  * Clean up temporary files in Mistral storage
  */
-async function cleanupMistralFile(fileId) {
+async function cleanupMistralFile(fileId, apiKey = process.env.MISTRAL_API_KEY) {
+  if (!fileId || !apiKey) return;
   try {
     await axios.delete(
       `https://api.mistral.ai/v1/files/${fileId}`,
       {
         headers: {
-          'Authorization': `Bearer ${process.env.MISTRAL_API_KEY}`
+          'Authorization': `Bearer ${apiKey}`
         },
-        timeout: 15000
+        timeout: 10000
       }
     );
     console.log(`🗑️ Successfully deleted temporary Mistral file: ${fileId}`);
@@ -192,7 +178,7 @@ async function cleanupMistralFile(fileId) {
 /**
  * Fallback: Use Mistral vision chat to extract text from image
  */
-async function extractTextViaChat(dataUri) {
+async function extractTextViaChat(dataUri, apiKey = process.env.MISTRAL_API_KEY) {
   const response = await axios.post(
     'https://api.mistral.ai/v1/chat/completions',
     {
@@ -216,15 +202,24 @@ async function extractTextViaChat(dataUri) {
     },
     {
       headers: {
-        'Authorization': `Bearer ${process.env.MISTRAL_API_KEY}`,
+        'Authorization': `Bearer ${apiKey}`,
         'Content-Type': 'application/json'
       },
-      timeout: 30000
+      timeout: 25000
     }
   );
 
-  return response.data.choices[0].message.content.trim();
+  const content = response.data?.choices?.[0]?.message?.content;
+  if (typeof content === 'string') {
+    return content.trim();
+  }
+  if (Array.isArray(content)) {
+    return content
+      .map(part => (typeof part === 'string' ? part : part?.text || ''))
+      .join('\n')
+      .trim();
+  }
+  return '';
 }
 
 module.exports = { extractTextFromImage };
-

@@ -1,74 +1,78 @@
-const mongoose = require('mongoose');
+const { prisma } = require('../prisma/client');
 
-// Cache the connection promise to avoid redundant connection triggers in serverless cold starts
-let cachedConnectionPromise = null;
-
-const connectDB = async () => {
+/**
+ * Connect to PostgreSQL database with retry logic
+ */
+async function connectDB() {
   try {
-    const mongoUri = process.env.MONGO_URI;
+    const databaseUrl = process.env.DATABASE_URL;
     
-    if (!mongoUri) {
-      console.warn('⚠️ MONGO_URI is missing. Application will run in memory-mock mode for missing DB features.');
+    if (!databaseUrl) {
+      console.warn('⚠️ DATABASE_URL is missing. Database features will be unavailable.');
       return false;
     }
 
-    if (mongoose.connection.readyState === 1) {
-      return true;
-    }
-
-    if (!cachedConnectionPromise) {
-      console.log('🔌 Connecting to MongoDB...');
-      cachedConnectionPromise = mongoose.connect(mongoUri, {
-        serverSelectionTimeoutMS: 15000, // Increased to 15 seconds for flaky DNS
-        family: 4 // Force IPv4 to prevent Node.js Windows SRV resolution bugs
-      });
-    }
-
-    await cachedConnectionPromise;
-    console.log(`🚀 MongoDB Connected: ${mongoose.connection.host}`);
+    // Test connection
+    await prisma.$connect();
+    console.log('🚀 PostgreSQL Connected successfully');
     return true;
   } catch (error) {
-    console.error(`❌ Error connecting to MongoDB: ${error.message}`);
-    cachedConnectionPromise = null; // Reset cache on failure
+    console.error(`❌ Error connecting to PostgreSQL: ${error.message}`);
     return false;
   }
-};
+}
 
-const ensureDbConnected = async () => {
-  if (!process.env.MONGO_URI) {
+/**
+ * Ensure database is connected with retry logic
+ */
+async function ensureDbConnected() {
+  if (!process.env.DATABASE_URL) {
     return false;
   }
-  
-  if (mongoose.connection.readyState === 1) {
+
+  try {
+    // Simple query to test connection
+    await prisma.$queryRaw`SELECT 1`;
     return true;
+  } catch (error) {
+    console.warn('⚠️ Database connection lost, attempting reconnect...');
+    const ok = await connectDB();
+    return ok;
   }
-  
-  if (mongoose.connection.readyState === 2) {
-    // Wait for active connecting state to resolve
-    await new Promise((resolve) => {
-      const checkInterval = setInterval(() => {
-        if (mongoose.connection.readyState === 1) {
-          clearInterval(checkInterval);
-          resolve(true);
-        } else if (mongoose.connection.readyState === 0 || mongoose.connection.readyState === 3) {
-          clearInterval(checkInterval);
-          resolve(false);
-        }
-      }, 50);
-      
-      setTimeout(() => {
-        clearInterval(checkInterval);
-        resolve(false);
-      }, 6000); // 6 seconds timeout max
-    });
-    return mongoose.connection.readyState === 1;
+}
+
+/**
+ * Health check for database
+ */
+async function checkDbHealth() {
+  if (!process.env.DATABASE_URL) {
+    return {
+      status: 'unhealthy',
+      error: 'DATABASE_URL is not configured',
+      timestamp: new Date().toISOString()
+    };
   }
 
-  // ReadyState is 0 (disconnected) or 3 (disconnecting), try connecting again
-  return await connectDB();
-};
+  try {
+    const start = Date.now();
+    await prisma.$queryRaw`SELECT 1`;
+    return {
+      status: 'healthy',
+      latencyMs: Date.now() - start,
+      timestamp: new Date().toISOString()
+    };
+  } catch (error) {
+    return {
+      status: 'unhealthy',
+      error: error.message,
+      timestamp: new Date().toISOString()
+    };
+  }
+}
 
 module.exports = {
   connectDB,
-  ensureDbConnected
+  ensureDbConnected,
+  checkDbHealth,
+  prisma
 };

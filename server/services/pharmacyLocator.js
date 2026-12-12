@@ -12,65 +12,51 @@ function getHaversineDistance(lat1, lon1, lat2, lon2) {
     Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
     Math.sin(dLon / 2) * Math.sin(dLon / 2);
   const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-  return R * c; // Distance in km
+  return R * c;
 }
 
 /**
- * Validates if a place name represents an actual pharmacy/chemist shop and filters out clinics/hospitals.
+ * Validates and normalizes lat/lng coordinates (supports 0.0 equator/prime-meridian).
+ */
+function parseCoordinates(lat, lng) {
+  if (lat === undefined || lat === null || lat === '' || lng === undefined || lng === null || lng === '') {
+    throw new Error('Latitude and longitude are required.');
+  }
+  const userLat = Number(lat);
+  const userLng = Number(lng);
+  if (
+    !Number.isFinite(userLat) ||
+    !Number.isFinite(userLng) ||
+    userLat < -90 || userLat > 90 ||
+    userLng < -180 || userLng > 180
+  ) {
+    throw new Error('Invalid coordinates provided.');
+  }
+  return { userLat, userLng };
+}
+
+const PHARMACY_INCLUSION_REGEX =
+  /\b(?:medical|medicals|medicine|medicines|chemist|chemists|druggist|druggists|pharmacy|pharmacies|pharma|jan\s+aushadhi|pmbjk|dava|kendra|apothecary)\b|pharma/i;
+
+const EXCLUSION_KEYWORD_REGEX =
+  /\b(?:veterinary|animal|pet|eye|scanning|diagnostic|diagnostics|surgeon|gastroenterology|hospital|clinic|nursing|doctor|dental|dentist|homeo|homoeo|homeopathic|homoeopathic|optician|optometrist|physio|physiotherapy|skin|ent|lab|labs|laboratory)\b/i;
+
+const STRONG_PHARMACY_OVERRIDE_REGEX =
+  /\b(?:pharmacy|pharmacies|chemist|chemists|druggist|druggists|medical\s+store|medical\s+hall|medicals|jan\s+aushadhi|pmbjk)\b/i;
+
+/**
+ * Validates if a place name represents an actual pharmacy/chemist shop and filters out pure clinics/hospitals.
+ * Uses whole-word exclusion matching so e.g. "Government Medicals" is NOT falsely excluded by "ent".
  */
 function isValidPharmacy(name) {
-  if (!name) return false;
-  const nameLower = name.toLowerCase();
+  if (!name || typeof name !== 'string') return false;
 
-  // Match standard pharmacy/medical store keywords
-  const isPharmacyOrMedical = nameLower.includes('medical') || 
-                              nameLower.includes('medicine') || 
-                              nameLower.includes('chemist') || 
-                              nameLower.includes('druggist') || 
-                              nameLower.includes('pharmacy') || 
-                              nameLower.includes('pharma') || 
-                              nameLower.includes('jan aushadhi') || 
-                              nameLower.includes('dava') || 
-                              nameLower.includes('generic') || 
-                              nameLower.includes('kendra') || 
-                              nameLower.includes('apothecary');
+  if (!PHARMACY_INCLUSION_REGEX.test(name)) {
+    return false;
+  }
 
-  if (!isPharmacyOrMedical) return false;
-
-  // Exclude clinics, hospitals, diagnostics, eye doctors, homoeopaths, and vets
-  const hasExclusionKeyword = nameLower.includes('veterinary') || 
-                              nameLower.includes('animal') || 
-                              nameLower.includes('pet') || 
-                              nameLower.includes('eye') ||
-                              nameLower.includes('scanning') ||
-                              nameLower.includes('diagnostics') ||
-                              nameLower.includes('surgeon') ||
-                              nameLower.includes('gastroenterology') ||
-                              nameLower.includes('hospital') ||
-                              nameLower.includes('clinic') ||
-                              nameLower.includes('nursing') ||
-                              nameLower.includes('doctor') ||
-                              nameLower.includes('dental') ||
-                              nameLower.includes('dentist') ||
-                              nameLower.includes('homeo') ||
-                              nameLower.includes('homoeo') ||
-                              nameLower.includes('optician') ||
-                              nameLower.includes('optometrist') ||
-                              nameLower.includes('physio') ||
-                              nameLower.includes('skin') ||
-                              nameLower.includes('ent') ||
-                              nameLower.includes('lab');
-
-  // Strong pharmacy keywords that override standard clinic/hospital exclusions (e.g. "City Hospital Pharmacy" is valid)
-  const hasStrongOverride = nameLower.includes('pharmacy') || 
-                            nameLower.includes('chemist') || 
-                            nameLower.includes('druggist') || 
-                            nameLower.includes('medical store') || 
-                            nameLower.includes('jan aushadhi') ||
-                            nameLower.includes('pmbjk');
-
-  if (hasExclusionKeyword && !hasStrongOverride) {
-    return false; // Discard pure clinic/hospital/homeo/optician listings
+  if (EXCLUSION_KEYWORD_REGEX.test(name) && !STRONG_PHARMACY_OVERRIDE_REGEX.test(name)) {
+    return false;
   }
 
   return true;
@@ -80,22 +66,23 @@ function isValidPharmacy(name) {
  * Checks if a place name indicates a generic medicine store (Jan Aushadhi, Davadost, etc.)
  */
 function isGenericPharmacy(name) {
-  if (!name) return false;
+  if (!name || typeof name !== 'string') return false;
   const nameLower = name.toLowerCase();
-  return nameLower.includes('generic') || 
-         nameLower.includes('jan aushadhi') || 
-         nameLower.includes('dava') || 
-         nameLower.includes('discount') ||
-         nameLower.includes('pmbjk') ||
-         nameLower.includes('cooperative') ||
-         nameLower.includes('government');
+  return nameLower.includes('generic') ||
+    nameLower.includes('jan aushadhi') ||
+    nameLower.includes('dava') ||
+    nameLower.includes('discount') ||
+    nameLower.includes('pmbjk') ||
+    nameLower.includes('cooperative') ||
+    nameLower.includes('government');
 }
 
 /**
- * Fallback OSM Method if Ola Maps fails
+ * Fallback OSM Overpass Method
  */
-async function locatePharmaciesOSM(userLat, userLng, radius) {
-  let osmPharmacies = [];
+async function locatePharmaciesOSM(lat, lng, radius = 20000) {
+  const { userLat, userLng } = parseCoordinates(lat, lng);
+
   const overpassQuery = `
     [out:json][timeout:25];
     (
@@ -105,7 +92,6 @@ async function locatePharmaciesOSM(userLat, userLng, radius) {
     out center;
   `;
 
-  // Array of public Overpass API servers for resilience against 504 timeouts and rate limits
   const overpassInstances = [
     'https://overpass-api.de/api/interpreter',
     'https://overpass.kumi.systems/api/interpreter',
@@ -113,84 +99,78 @@ async function locatePharmaciesOSM(userLat, userLng, radius) {
   ];
 
   let response = null;
-  let success = false;
+  let lastError = null;
 
   for (const url of overpassInstances) {
     try {
       console.log(`🌐 Querying OSM Overpass API at: ${url}...`);
       response = await axios.post(url, overpassQuery, {
         headers: { 'Content-Type': 'text/plain', 'User-Agent': 'MedVerifyApp/1.0' },
-        timeout: 15000 // 15 seconds timeout per instance to fail fast and retry other instances
+        timeout: 15000
       });
-      success = true;
       console.log(`✅ OSM Overpass query succeeded on: ${url}`);
-      break; 
+      break;
     } catch (err) {
+      lastError = err;
       console.error(`⚠️ OSM query failed on instance ${url}: ${err.message}`);
     }
   }
 
-  if (!success || !response) {
+  if (!response) {
     console.error('❌ All OSM Overpass API instances failed.');
-    return [];
+    throw new Error(`All OSM Overpass instances failed: ${lastError?.message || 'unknown error'}`);
   }
 
-  try {
-    const elements = response.data?.elements || [];
-    
-    // Filter out locations that don't have a name to avoid "fake" looking generic results
-    const namedElements = elements.filter(el => el.tags && el.tags.name);
-    
-    osmPharmacies = namedElements
-      .map(el => {
-        const tags = el.tags || {};
-        const shopLat = el.lat || el.center?.lat;
-        const shopLng = el.lon || el.center?.lon;
-        const name = tags.name || 'Local Pharmacy';
+  const elements = response.data?.elements || [];
+  const namedElements = elements.filter(el => el.tags && el.tags.name);
 
-        if (!isValidPharmacy(name)) {
-          return null;
-        }
+  const osmPharmacies = namedElements
+    .map(el => {
+      const tags = el.tags || {};
+      const shopLat = el.lat ?? el.center?.lat;
+      const shopLng = el.lon ?? el.center?.lon;
+      if (!Number.isFinite(shopLat) || !Number.isFinite(shopLng)) {
+        return null;
+      }
 
-        const distanceKm = getHaversineDistance(userLat, userLng, shopLat, shopLng);
+      const name = tags.name || 'Local Pharmacy';
+      if (!isValidPharmacy(name)) {
+        return null;
+      }
 
-        const addressParts = [
-          tags['addr:housenumber'], tags['addr:street'], tags['addr:suburb'],
-          tags['addr:city'], tags['addr:postcode']
-        ].filter(Boolean);
-        
-        const fullAddress = addressParts.length > 0 ? addressParts.join(', ') : 'Registered pharmacy location';
-        const isGeneric = isGenericPharmacy(name);
+      const distanceKm = getHaversineDistance(userLat, userLng, shopLat, shopLng);
 
-        return {
-          id: `osm-${el.id}`,
-          name: name,
-          address: fullAddress,
-          phone: tags.phone || tags['contact:phone'] || 'Call not listed',
-          website: `https://www.google.com/maps/search/?api=1&query=${shopLat},${shopLng}`,
-          latitude: shopLat,
-          longitude: shopLng,
-          distanceKm: parseFloat(distanceKm.toFixed(2)),
-          isOpen: true,
-          statusText: tags.opening_hours ? `Hours: ${tags.opening_hours}` : 'Hours unknown',
-          isPartner: isGeneric 
-        };
-      })
-      .filter(Boolean);
+      const addressParts = [
+        tags['addr:housenumber'], tags['addr:street'], tags['addr:suburb'],
+        tags['addr:city'], tags['addr:postcode']
+      ].filter(Boolean);
 
-    // If we have generic OSM pharmacies, return only them. Otherwise return all valid standard ones.
-    const genericOsm = osmPharmacies.filter(p => p.isPartner);
-    if (genericOsm.length > 0) {
-      genericOsm.sort((a, b) => a.distanceKm - b.distanceKm);
-      return genericOsm.slice(0, 15);
-    }
+      const fullAddress = addressParts.length > 0 ? addressParts.join(', ') : 'Registered pharmacy location';
+      const isGeneric = isGenericPharmacy(name);
 
-    osmPharmacies.sort((a, b) => a.distanceKm - b.distanceKm);
+      return {
+        id: `osm-${el.id}`,
+        name,
+        address: fullAddress,
+        phone: tags.phone || tags['contact:phone'] || 'Call not listed',
+        website: `https://www.google.com/maps/search/?api=1&query=${shopLat},${shopLng}`,
+        latitude: shopLat,
+        longitude: shopLng,
+        distanceKm: parseFloat(distanceKm.toFixed(2)),
+        isOpen: true,
+        statusText: tags.opening_hours ? `Hours: ${tags.opening_hours}` : 'Hours unknown',
+        isPartner: isGeneric
+      };
+    })
+    .filter(Boolean);
 
-  } catch (err) {
-    console.error('⚠️ OSM Fallback parsing failed:', err.message);
+  const genericOsm = osmPharmacies.filter(p => p.isPartner);
+  if (genericOsm.length > 0) {
+    genericOsm.sort((a, b) => a.distanceKm - b.distanceKm);
+    return genericOsm.slice(0, 15);
   }
 
+  osmPharmacies.sort((a, b) => a.distanceKm - b.distanceKm);
   return osmPharmacies.slice(0, 15);
 }
 
@@ -198,237 +178,253 @@ let cachedToken = null;
 let tokenExpiry = 0;
 
 /**
- * Helper to dynamically fetch/renew the Ola Maps access token via Client Credentials OAuth flow
+ * Resolve Ola Maps credentials: OAuth client credentials or static OLAMAPS_API_KEY.
+ * Returns { type: 'oauth', token } or { type: 'api_key', apiKey } or throws if unconfigured.
  */
-async function getOlaMapsToken() {
-  const clientId = process.env.OLAMAPS_CLIENT_ID;
-  const clientSecret = process.env.OLAMAPS_CLIENT_SECRET;
+async function getOlaMapsAuth() {
+  const clientId = process.env.OLAMAPS_CLIENT_ID?.trim();
+  const clientSecret = process.env.OLAMAPS_CLIENT_SECRET?.trim();
+  const staticApiKey = process.env.OLAMAPS_API_KEY?.trim();
 
-  if (!clientId || !clientSecret) {
-    console.log('⚠️ OLAMAPS_CLIENT_ID or OLAMAPS_CLIENT_SECRET not configured. Using static API Key.');
-    return process.env.OLAMAPS_API_KEY;
-  }
-
-  if (cachedToken && tokenExpiry > Date.now() + 60000) {
-    return cachedToken;
-  }
-
-  console.log('🔑 Requesting new Ola Maps OAuth token...');
-  try {
-    const response = await axios.post(
-      'https://api.olamaps.io/auth/v1/token',
-      new URLSearchParams({
-        grant_type: 'client_credentials',
-        client_id: clientId,
-        client_secret: clientSecret
-      }),
-      {
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        timeout: 10000
-      }
-    );
-
-    if (response.data && response.data.access_token) {
-      cachedToken = response.data.access_token;
-      const expiresInMs = (response.data.expires_in || 86400) * 1000;
-      tokenExpiry = Date.now() + expiresInMs;
-      console.log('✅ Ola Maps token renewed successfully.');
-      return cachedToken;
-    } else {
-      throw new Error('No access_token present in response body.');
+  if (clientId && clientSecret) {
+    if (cachedToken && tokenExpiry > Date.now() + 60000) {
+      return { type: 'oauth', token: cachedToken };
     }
-  } catch (err) {
-    console.error('❌ Ola Maps OAuth flow failed:', err.response?.data || err.message);
-    return process.env.OLAMAPS_API_KEY;
+
+    console.log('🔑 Requesting new Ola Maps OAuth token...');
+    try {
+      const response = await axios.post(
+        'https://api.olamaps.io/auth/v1/token',
+        new URLSearchParams({
+          grant_type: 'client_credentials',
+          client_id: clientId,
+          client_secret: clientSecret
+        }),
+        {
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          timeout: 10000
+        }
+      );
+
+      if (response.data?.access_token) {
+        cachedToken = response.data.access_token;
+        const expiresInMs = (response.data.expires_in || 86400) * 1000;
+        tokenExpiry = Date.now() + expiresInMs;
+        console.log('✅ Ola Maps token renewed successfully.');
+        return { type: 'oauth', token: cachedToken };
+      }
+      throw new Error('No access_token present in Ola Maps OAuth response.');
+    } catch (err) {
+      console.error('❌ Ola Maps OAuth flow failed:', err.response?.data || err.message);
+      if (staticApiKey) {
+        return { type: 'api_key', apiKey: staticApiKey };
+      }
+      throw err;
+    }
   }
+
+  if (staticApiKey) {
+    return { type: 'api_key', apiKey: staticApiKey };
+  }
+
+  throw new Error('Ola Maps credentials (OLAMAPS_CLIENT_ID/SECRET or OLAMAPS_API_KEY) are not configured.');
+}
+
+function buildOlaRequestConfig(auth, params, requestId) {
+  const queryParams = { ...params };
+  const headers = { 'X-Request-Id': requestId };
+
+  if (auth.type === 'oauth') {
+    headers.Authorization = `Bearer ${auth.token}`;
+  } else {
+    queryParams.api_key = auth.apiKey;
+  }
+
+  return { params: queryParams, headers, timeout: 10000 };
 }
 
 /**
- * Fetch generic stores from Ola Maps Places Nearby Search API
+ * Fetch generic & nearby pharmacies from Ola Maps API
  */
-async function locatePharmaciesOla(userLat, userLng, radius) {
-  console.log(`🌐 Searching Ola Maps API around lat: ${userLat}, lng: ${userLng} within ${radius}m...`);
+async function locatePharmaciesOla(lat, lng, radius = 20000) {
+  const { userLat, userLng } = parseCoordinates(lat, lng);
+  console.log(`🌐 Searching Ola Maps API within ${radius}m...`);
 
-  try {
-    const token = await getOlaMapsToken();
-    const url = 'https://api.olamaps.io/places/v1/textsearch';
+  const auth = await getOlaMapsAuth();
+  const textSearchUrl = 'https://api.olamaps.io/places/v1/textsearch';
 
-    // Query Ola Maps Text Search specifically using generic-related terms
-    const searchQueries = ['generic pharmacy', 'Jan Aushadhi', 'generic medical store'];
-    const allPredictions = [];
-    const seenPlaceIds = new Set();
+  const searchQueries = ['generic pharmacy', 'Jan Aushadhi', 'generic medical store'];
+  const allPredictions = [];
+  const seenPlaceIds = new Set();
+  let textSearchErrors = 0;
 
-    for (const query of searchQueries) {
-      try {
-        const response = await axios.get(url, {
-          params: {
-            input: query,
-            location: `${userLat},${userLng}`,
-            radius: radius
-          },
-          headers: {
-            'Authorization': `Bearer ${token}`,
-            'X-Request-Id': `medverify-${Date.now()}-${Math.random()}`
-          },
-          timeout: 10000
-        });
+  for (const query of searchQueries) {
+    try {
+      const response = await axios.get(
+        textSearchUrl,
+        buildOlaRequestConfig(
+          auth,
+          { input: query, location: `${userLat},${userLng}`, radius },
+          `medverify-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+        )
+      );
 
-        const predictions = response.data?.predictions || [];
-        for (const place of predictions) {
-          const id = place.place_id;
-          if (id && !seenPlaceIds.has(id)) {
-            seenPlaceIds.add(id);
-            allPredictions.push(place);
-          }
+      const predictions = response.data?.predictions || [];
+      for (const place of predictions) {
+        const id = place.place_id;
+        if (id && !seenPlaceIds.has(id)) {
+          seenPlaceIds.add(id);
+          allPredictions.push(place);
         }
-      } catch (err) {
-        console.error(`⚠️ Ola Maps Text Search failed for "${query}":`, err.message);
       }
+    } catch (err) {
+      textSearchErrors++;
+      console.error(`⚠️ Ola Maps Text Search failed for "${query}":`, err.message);
     }
-
-    let olaPharmacies = [];
-
-    if (allPredictions.length > 0) {
-      console.log(`✅ Ola Maps Text Search returned ${allPredictions.length} unique locations`);
-      olaPharmacies = allPredictions
-        .map(place => {
-          const name = place.name || place.structured_formatting?.main_text || 'Pharmacy';
-          const address = place.formatted_address || place.structured_formatting?.secondary_text || 'Address not listed';
-
-          if (!isValidPharmacy(name)) {
-            return null;
-          }
-
-          const shopLat = place.geometry?.location?.lat;
-          const shopLng = place.geometry?.location?.lng;
-          
-          let distanceKm = 0;
-          if (shopLat && shopLng) {
-            distanceKm = getHaversineDistance(userLat, userLng, shopLat, shopLng);
-          }
-
-          const googleMapsUrl = shopLat && shopLng
-            ? `https://www.google.com/maps/search/?api=1&query=${shopLat},${shopLng}`
-            : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(name + ' ' + address)}`;
-
-          const isGeneric = isGenericPharmacy(name);
-          if (!isGeneric) {
-            return null; // For the generic text search phase, keep ONLY generic matches
-          }
-
-          return {
-            id: `ola-${place.place_id || Date.now() + Math.random()}`,
-            name: name,
-            address: address,
-            phone: 'Call not listed',
-            website: googleMapsUrl,
-            latitude: shopLat || null,
-            longitude: shopLng || null,
-            distanceKm: parseFloat(distanceKm.toFixed(2)),
-            isOpen: true,
-            statusText: 'Ola Maps Verified Generic Location',
-            isPartner: true
-          };
-        })
-        .filter(Boolean);
-    }
-
-    // If generic pharmacies were found, sort by distance and return them
-    if (olaPharmacies.length > 0) {
-      olaPharmacies.sort((a, b) => a.distanceKm - b.distanceKm);
-      return olaPharmacies.slice(0, 15);
-    }
-
-    // FALLBACK: If 0 generic pharmacies are found in Ola database, search and return standard pharmacies
-    console.log('⚠️ No generic pharmacies found in Ola database. Querying nearby standard pharmacies...');
-    
-    const fallbackResponse = await axios.get('https://api.olamaps.io/places/v1/nearbysearch', {
-      params: {
-        layers: 'venue',
-        types: 'pharmacy',
-        location: `${userLat},${userLng}`,
-        radius: radius,
-        withCentroid: true
-      },
-      headers: {
-        'Authorization': `Bearer ${token}`,
-        'X-Request-Id': `medverify-fallback-${Date.now()}`
-      },
-      timeout: 10000
-    });
-
-    const results = fallbackResponse.data?.predictions || [];
-    if (results.length > 0) {
-      console.log(`✅ Ola Maps Fallback returned ${results.length} standard pharmacies`);
-      let standardPharmacies = results
-        .map(place => {
-          const name = place.structured_formatting?.main_text || place.description || 'Pharmacy';
-          
-          if (!isValidPharmacy(name)) {
-            return null;
-          }
-
-          const address = place.structured_formatting?.secondary_text || place.description || 'Address not listed';
-          const shopLat = place.geometry?.location?.lat;
-          const shopLng = place.geometry?.location?.lng;
-          
-          let distanceKm = 0;
-          if (shopLat && shopLng) {
-            distanceKm = getHaversineDistance(userLat, userLng, shopLat, shopLng);
-          } else if (place.distance_meters) {
-            distanceKm = place.distance_meters / 1000;
-          }
-
-          const googleMapsUrl = shopLat && shopLng
-            ? `https://www.google.com/maps/search/?api=1&query=${shopLat},${shopLng}`
-            : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(name + ' ' + address)}`;
-
-          return {
-            id: `ola-${place.place_id || Date.now() + Math.random()}`,
-            name: name,
-            address: address,
-            phone: 'Call not listed',
-            website: googleMapsUrl,
-            latitude: shopLat || null,
-            longitude: shopLng || null,
-            distanceKm: parseFloat(distanceKm.toFixed(2)),
-            isOpen: true,
-            statusText: 'Ola Maps Verified Location',
-            isPartner: false
-          };
-        })
-        .filter(Boolean);
-
-      standardPharmacies.sort((a, b) => a.distanceKm - b.distanceKm);
-      return standardPharmacies.slice(0, 15);
-    }
-
-    return [];
-  } catch (err) {
-    const msg = err.response?.data?.message || err.message;
-    console.error('⚠️ Ola Maps request failed:', msg);
-    return [];
   }
+
+  let olaPharmacies = [];
+  if (allPredictions.length > 0) {
+    console.log(`✅ Ola Maps Text Search returned ${allPredictions.length} unique locations`);
+    olaPharmacies = allPredictions
+      .map(place => {
+        const name = place.name || place.structured_formatting?.main_text || 'Pharmacy';
+        const address = place.formatted_address || place.structured_formatting?.secondary_text || 'Address not listed';
+
+        if (!isValidPharmacy(name) || !isGenericPharmacy(name)) {
+          return null;
+        }
+
+        const shopLat = place.geometry?.location?.lat;
+        const shopLng = place.geometry?.location?.lng;
+        const hasShopCoords = Number.isFinite(shopLat) && Number.isFinite(shopLng);
+
+        let distanceKm = 0;
+        if (hasShopCoords) {
+          distanceKm = getHaversineDistance(userLat, userLng, shopLat, shopLng);
+        } else if (Number.isFinite(place.distance_meters)) {
+          distanceKm = place.distance_meters / 1000;
+        }
+
+        const googleMapsUrl = hasShopCoords
+          ? `https://www.google.com/maps/search/?api=1&query=${shopLat},${shopLng}`
+          : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(name + ' ' + address)}`;
+
+        return {
+          id: `ola-${place.place_id || Date.now() + Math.random()}`,
+          name,
+          address,
+          phone: 'Call not listed',
+          website: googleMapsUrl,
+          latitude: hasShopCoords ? shopLat : null,
+          longitude: hasShopCoords ? shopLng : null,
+          distanceKm: parseFloat(distanceKm.toFixed(2)),
+          isOpen: true,
+          statusText: 'Ola Maps Verified Generic Location',
+          isPartner: true
+        };
+      })
+      .filter(Boolean);
+  }
+
+  if (olaPharmacies.length > 0) {
+    olaPharmacies.sort((a, b) => a.distanceKm - b.distanceKm);
+    return olaPharmacies.slice(0, 15);
+  }
+
+  // Fallback to Ola Nearby Search for standard pharmacies
+  console.log('⚠️ No generic pharmacies found in Ola database. Querying nearby standard pharmacies...');
+  const fallbackResponse = await axios.get(
+    'https://api.olamaps.io/places/v1/nearbysearch',
+    buildOlaRequestConfig(
+      auth,
+      { layers: 'venue', types: 'pharmacy', location: `${userLat},${userLng}`, radius, withCentroid: true },
+      `medverify-fallback-${Date.now()}`
+    )
+  );
+
+  const results = fallbackResponse.data?.predictions || [];
+  if (results.length > 0) {
+    console.log(`✅ Ola Maps Fallback returned ${results.length} standard pharmacies`);
+    const standardPharmacies = results
+      .map(place => {
+        const name = place.structured_formatting?.main_text || place.description || 'Pharmacy';
+        if (!isValidPharmacy(name)) {
+          return null;
+        }
+
+        const address = place.structured_formatting?.secondary_text || place.description || 'Address not listed';
+        const shopLat = place.geometry?.location?.lat;
+        const shopLng = place.geometry?.location?.lng;
+        const hasShopCoords = Number.isFinite(shopLat) && Number.isFinite(shopLng);
+
+        let distanceKm = 0;
+        if (hasShopCoords) {
+          distanceKm = getHaversineDistance(userLat, userLng, shopLat, shopLng);
+        } else if (Number.isFinite(place.distance_meters)) {
+          distanceKm = place.distance_meters / 1000;
+        }
+
+        const googleMapsUrl = hasShopCoords
+          ? `https://www.google.com/maps/search/?api=1&query=${shopLat},${shopLng}`
+          : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(name + ' ' + address)}`;
+
+        return {
+          id: `ola-${place.place_id || Date.now() + Math.random()}`,
+          name,
+          address,
+          phone: 'Call not listed',
+          website: googleMapsUrl,
+          latitude: hasShopCoords ? shopLat : null,
+          longitude: hasShopCoords ? shopLng : null,
+          distanceKm: parseFloat(distanceKm.toFixed(2)),
+          isOpen: true,
+          statusText: 'Ola Maps Verified Location',
+          isPartner: false
+        };
+      })
+      .filter(Boolean);
+
+    standardPharmacies.sort((a, b) => a.distanceKm - b.distanceKm);
+    return standardPharmacies.slice(0, 15);
+  }
+
+  if (textSearchErrors === searchQueries.length && results.length === 0) {
+    throw new Error('Ola Maps search requests failed.');
+  }
+
+  return [];
 }
 
 /**
  * Primary location API: Uses Ola Maps (falls back to OpenStreetMap if unavailable)
  */
 async function locatePharmacies(lat, lng, radius = 20000) {
-  const userLat = parseFloat(lat) || 12.9716;
-  const userLng = parseFloat(lng) || 77.5946;
-  
-  console.log(`🌐 Searching pharmacies around lat: ${userLat}, lng: ${userLng} within ${radius}m...`);
-  
-  // Try Ola Maps first
-  const olaPharmacies = await locatePharmaciesOla(userLat, userLng, radius);
-  if (olaPharmacies && olaPharmacies.length > 0) {
-    return olaPharmacies;
+  parseCoordinates(lat, lng);
+  console.log(`🌐 Searching pharmacies within ${radius}m...`);
+
+  try {
+    const olaPharmacies = await locatePharmaciesOla(lat, lng, radius);
+    if (olaPharmacies && olaPharmacies.length > 0) {
+      return olaPharmacies;
+    }
+  } catch (olaErr) {
+    console.warn(`⚠️ Ola Maps unavailable (${olaErr.message}). Falling back to OpenStreetMap...`);
   }
-  
-  // Fall back to OSM
-  console.log(`⚠️ Ola Maps failed or returned 0 results. Falling back to OpenStreetMap...`);
-  return await locatePharmaciesOSM(userLat, userLng, radius);
+
+  try {
+    return await locatePharmaciesOSM(lat, lng, radius);
+  } catch (osmErr) {
+    console.error('❌ OSM pharmacy fallback failed:', osmErr.message);
+    return [];
+  }
 }
 
-module.exports = { locatePharmacies };
+module.exports = {
+  locatePharmacies,
+  locatePharmaciesOla,
+  locatePharmaciesOSM,
+  isValidPharmacy,
+  isGenericPharmacy,
+  parseCoordinates,
+};

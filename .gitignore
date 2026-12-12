@@ -13,6 +13,10 @@ yarn-error.log*
 dist/
 build/
 
+# AWS CDK build outputs
+cdk.out/
+cdk-outputs-*.json
+
 # Editor
 .vscode/
 .idea/

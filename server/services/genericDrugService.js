@@ -1,16 +1,4 @@
-const axios = require('axios');
-
-// Models to try in order (consistent with main verification agent)
-const MODEL_CONFIGS = [
-  { model: 'gemini-3.5-flash', apiVersion: 'v1beta' },
-  { model: 'gemini-3.1-pro', apiVersion: 'v1beta' },
-  { model: 'gemini-3.1-flash-lite', apiVersion: 'v1beta' },
-  { model: 'gemini-2.5-flash-lite', apiVersion: 'v1beta' },
-  { model: 'gemini-2.5-flash', apiVersion: 'v1beta' },
-  { model: 'gemini-2.0-flash-lite', apiVersion: 'v1beta' },
-  { model: 'gemini-2.0-flash', apiVersion: 'v1beta' },
-  { model: 'gemini-flash-latest', apiVersion: 'v1beta' },
-];
+const { callWithModelFallback, parseJsonResponse } = require('./geminiClient');
 
 const SYSTEM_PROMPT = `You are Med-Verify TruMeds, an expert clinical pharmacologist and drug synthesis agent specializing in the Indian pharmaceutical market.
 Your task is to analyze manual medicine searches or visual images of medicine packaging, strips, or handwritten prescriptions to:
@@ -70,44 +58,6 @@ const RESPONSE_SCHEMA = {
 };
 
 /**
- * Call Gemini REST API for generic medicine synthesis
- */
-async function callGeminiREST(model, apiVersion, parts) {
-  const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
-  if (!apiKey) {
-    throw new Error('Missing GEMINI_API_KEY or GOOGLE_API_KEY in environment variables.');
-  }
-  const url = `https://generativelanguage.googleapis.com/${apiVersion}/models/${model}:generateContent?key=${apiKey}`;
-
-  const body = {
-    system_instruction: {
-      parts: [{ text: SYSTEM_PROMPT }]
-    },
-    contents: [
-      {
-        role: 'user',
-        parts: parts
-      }
-    ],
-    generationConfig: {
-      temperature: 0.2,
-      maxOutputTokens: 2000,
-      responseMimeType: "application/json",
-      responseSchema: RESPONSE_SCHEMA
-    }
-  };
-
-  const response = await axios.post(url, body, {
-    headers: { 'Content-Type': 'application/json' },
-    timeout: 20000
-  });
-
-  const text = response.data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-  if (!text) throw new Error('Empty response from Gemini');
-  return text;
-}
-
-/**
  * Analyze an uploaded medicine image or text query to extract and map generic details
  * @param {Object} options
  * @param {Buffer} [options.imageBuffer] - Image buffer if analyzing image
@@ -137,37 +87,29 @@ async function analyzeGenericMedicine({ imageBuffer, mimeType, brandSearch }) {
     throw new Error('Either an image prescription or manual brand-name medicine search must be provided.');
   }
 
-  let lastError = null;
-  for (const { model, apiVersion } of MODEL_CONFIGS) {
-    try {
-      console.log(`🤖 TruMeds: Trying drug analysis with ${model}...`);
-      const rawText = await callGeminiREST(model, apiVersion, parts);
+  const { text: rawText, model } = await callWithModelFallback(
+    {
+      systemPrompt: SYSTEM_PROMPT,
+      parts,
+      responseMimeType: 'application/json',
+      responseSchema: RESPONSE_SCHEMA,
+      thinkingLevel: 'MEDIUM',
+      maxOutputTokens: 32768,
+      timeout: 25000,
+    },
+    'TruMeds'
+  );
 
-      const jsonMatch = rawText.match(/```(?:json)?\s*([\s\S]*?)```/) || [null, rawText];
-      const jsonText = (jsonMatch[1] || rawText).trim();
-      const parsed = JSON.parse(jsonText);
-      parsed._modelUsed = model;
-      return parsed;
-
-    } catch (err) {
-      const status = err.response?.status || 0;
-      const msg = err.response?.data?.error?.message || err.message || '';
-      console.warn(`⚠️ TruMeds error with model ${model} (${apiVersion}): ${status} - ${msg.slice(0, 80)}`);
-
-      // Retry for rate-limiting, temporary outages, model availability (404), or timeouts
-      const isRecoverable = status === 429 || status === 404 || status === 503 || status === 500 || status === 0 ||
-        msg.includes('quota') || msg.includes('not found') || msg.includes('RESOURCE_EXHAUSTED') ||
-        msg.includes('timeout') || msg.includes('Network Error') || msg.includes('ENOTFOUND');
-
-      if (isRecoverable) {
-        lastError = err;
-        continue;
-      }
-      throw err;
-    }
+  let parsed;
+  try {
+    parsed = parseJsonResponse(rawText);
+  } catch (parseErr) {
+    console.error('❌ TruMeds JSON parse failed:', parseErr.message);
+    throw new Error('Medication analyzer returned an unreadable JSON response.');
   }
 
-  throw new Error(`All Gemini models failed to analyze generic medicine. Last: ${lastError?.message || 'unknown'}`);
+  parsed._modelUsed = model;
+  return parsed;
 }
 
 module.exports = { analyzeGenericMedicine };

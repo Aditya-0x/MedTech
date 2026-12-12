@@ -1,16 +1,4 @@
-const axios = require('axios');
-
-// Models to try in order (names verified via ListModels API)
-const MODEL_CONFIGS = [
-  { model: 'gemini-3.5-flash',       apiVersion: 'v1beta' },
-  { model: 'gemini-3.1-pro',         apiVersion: 'v1beta' },
-  { model: 'gemini-3.1-flash-lite',  apiVersion: 'v1beta' },
-  { model: 'gemini-2.5-flash-lite',  apiVersion: 'v1beta' },
-  { model: 'gemini-2.5-flash',       apiVersion: 'v1beta' },
-  { model: 'gemini-2.0-flash-lite',  apiVersion: 'v1beta' },
-  { model: 'gemini-2.0-flash',       apiVersion: 'v1beta' },
-  { model: 'gemini-flash-latest',    apiVersion: 'v1beta' },
-];
+const { callWithModelFallback, parseJsonResponse } = require('./geminiClient');
 
 const SYSTEM_PROMPT = `You are Med-Verify, an expert medical fact-checker for students, clinicians, and deep-science healthcare researchers.
 
@@ -155,47 +143,30 @@ const RESPONSE_SCHEMA = {
 };
 
 /**
- * Call Gemini REST API directly with a specific model + API version
+ * Extract quoted string elements from a potentially truncated JSON array field without breaking on commas.
  */
-async function callGeminiREST(model, apiVersion, prompt) {
-  const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
-  if (!apiKey) {
-    throw new Error('Missing GEMINI_API_KEY in environment variables. Please configure it in your Vercel project settings.');
+function extractJsonStringArray(jsonText, fieldName) {
+  const arrayMatch = jsonText.match(new RegExp(`"${fieldName}"\\s*:\\s*\\[([\\s\\S]*?)(?:\\]|$)`));
+  if (!arrayMatch) return [];
+
+  const items = [];
+  const stringRegex = /"((?:\\.|[^"\\])*)"/g;
+  let m;
+  while ((m = stringRegex.exec(arrayMatch[1])) !== null) {
+    items.push(
+      m[1]
+        .replace(/\\n/g, '\n')
+        .replace(/\\"/g, '"')
+        .replace(/\\\\/g, '\\')
+    );
   }
-  const url = `https://generativelanguage.googleapis.com/${apiVersion}/models/${model}:generateContent?key=${apiKey}`;
-
-  const body = {
-    system_instruction: {
-      parts: [{ text: SYSTEM_PROMPT }]
-    },
-    contents: [
-      {
-        role: 'user',
-        parts: [{ text: prompt }]
-      }
-    ],
-    generationConfig: {
-      temperature: 0.3,
-      maxOutputTokens: 4096,
-      responseMimeType: "application/json",
-      responseSchema: RESPONSE_SCHEMA
-    }
-  };
-
-  const response = await axios.post(url, body, {
-    headers: { 'Content-Type': 'application/json' },
-    timeout: 15000 // 15s timeout to allow fast fallback if a specific model is hanging
-  });
-
-  const text = response.data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-  if (!text) throw new Error('Empty response from Gemini');
-  return text;
+  return items;
 }
 
 /**
- * Fact-check a medical claim — tries multiple models/API-versions
+ * Fact-check a medical claim using Gemini 4 Hydrogen and active fallbacks
  */
-async function factCheckClaim(claim, whoData, healthfinderData, pubmedData = [], trialsData = [], fdaData = []) {
+async function factCheckClaim(claim, whoData = [], healthfinderData = [], pubmedData = [], trialsData = [], fdaData = []) {
   // Build context from WHO data
   const whoContext = whoData.length > 0
     ? `\n## WHO Global Health Observatory Data:\n${whoData.map(d =>
@@ -220,7 +191,7 @@ async function factCheckClaim(claim, whoData, healthfinderData, pubmedData = [],
   // Build context from ClinicalTrials.gov
   const trialsContext = trialsData.length > 0
     ? `\n## ClinicalTrials.gov Ongoing and Completed Studies:\n${trialsData.map((t, idx) =>
-        `### Trial [${idx + 1}]: ${t.title}\nNCT ID: ${t.nctId} | Status: ${t.status} | Phase: ${t.phase}\nConditions: ${t.conditions.join(', ')}\nURL: ${t.url}`
+        `### Trial [${idx + 1}]: ${t.title}\nNCT ID: ${t.nctId} | Status: ${t.status} | Phase: ${t.phase}\nConditions: ${(t.conditions || []).join(', ')}\nURL: ${t.url}`
       ).join('\n\n')}`
     : '\n## ClinicalTrials: No matching clinical studies found.';
 
@@ -248,128 +219,81 @@ ${fdaContext}
 
 Based on the data above and your medical knowledge, provide your fact-check analysis as JSON. Specifically, map the provided pubmedData, trialsData, and fdaData into the 'bibliography' structure inside your JSON response, expanding or validating details based on your comprehensive clinical and scientific expertise. Keep the URL references exact.`;
 
-  let lastError = null;
+  const { text: rawText, model } = await callWithModelFallback(
+    {
+      systemPrompt: SYSTEM_PROMPT,
+      parts: [{ text: userPrompt }],
+      responseMimeType: 'application/json',
+      responseSchema: RESPONSE_SCHEMA,
+      thinkingLevel: 'MEDIUM',
+      maxOutputTokens: 32768,
+      timeout: 25000,
+    },
+    'MedVerify'
+  );
 
-  for (const { model, apiVersion } of MODEL_CONFIGS) {
-    try {
-      console.log(`🤖 Trying ${model} (${apiVersion})`);
-      const rawText = await callGeminiREST(model, apiVersion, userPrompt);
-      console.log(`✅ ${model} responded (${rawText.length} chars)`);
+  try {
+    const parsed = parseJsonResponse(rawText);
+    parsed._modelUsed = model;
+    return parsed;
+  } catch (parseErr) {
+    console.error('⚠️ JSON parse failed, attempting regex recovery...', parseErr.message);
 
-      // Parse JSON — handle markdown code fences
-      try {
-        const jsonMatch = rawText.match(/```(?:json)?\s*([\s\S]*?)```/) || [null, rawText];
-        const jsonText = (jsonMatch[1] || rawText).trim();
-        const parsed = JSON.parse(jsonText);
-        parsed._modelUsed = model;
-        return parsed;
-      } catch (parseErr) {
-        console.error('⚠️ JSON parse failed, attempting regex recovery...', parseErr.message);
-        
-        const jsonMatch = rawText.match(/```(?:json)?\s*([\s\S]*?)```/) || [null, rawText];
-        const jsonText = (jsonMatch[1] || rawText).trim();
+    const trimmed = rawText.trim();
+    const fenceMatch = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+    const jsonText = (fenceMatch ? fenceMatch[1] : trimmed).trim();
 
-        // Attempt to extract fields using regex
-        const verdictMatch = jsonText.match(/"verdict"\s*:\s*"([^"]+)"/);
-        const confidenceMatch = jsonText.match(/"confidence"\s*:\s*(\d+)/);
-        const headlineMatch = jsonText.match(/"headline"\s*:\s*"([^"]+)"/);
-        
-        // Match explanation (handle potential truncation)
-        let explanation = '';
-        const explanationMatch = jsonText.match(/"explanation"\s*:\s*"([\s\S]*?)(?:"\s*,\s*"[a-zA-Z]+"\s*:|"\s*}\s*$|$)/);
-        if (explanationMatch) {
-          explanation = explanationMatch[1].replace(/\\n/g, '\n').replace(/\\"/g, '"').trim();
-        }
+    const verdictMatch = jsonText.match(/"verdict"\s*:\s*"([^"]+)"/);
+    const confidenceMatch = jsonText.match(/"confidence"\s*:\s*(\d+)/);
+    const headlineMatch = jsonText.match(/"headline"\s*:\s*"((?:\\.|[^"\\])*)"/);
 
-        // Match arrays
-        const keyFacts = [];
-        const keyFactsMatch = jsonText.match(/"keyFacts"\s*:\s*\[([\s\S]*?)\]/);
-        if (keyFactsMatch) {
-          const itemsRaw = keyFactsMatch[1].split(',');
-          for (let item of itemsRaw) {
-            item = item.trim().replace(/^"|"$/g, '').trim();
-            if (item && !item.startsWith('[')) keyFacts.push(item.replace(/\\"/g, '"'));
-          }
-        }
-
-        const warnings = [];
-        const warningsMatch = jsonText.match(/"warnings"\s*:\s*\[([\s\S]*?)\]/);
-        if (warningsMatch) {
-          const itemsRaw = warningsMatch[1].split(',');
-          for (let item of itemsRaw) {
-            item = item.trim().replace(/^"|"$/g, '').trim();
-            if (item) warnings.push(item.replace(/\\"/g, '"'));
-          }
-        }
-
-        const relatedTopics = [];
-        const relatedTopicsMatch = jsonText.match(/"relatedTopics"\s*:\s*\[([\s\S]*?)\]/);
-        if (relatedTopicsMatch) {
-          const itemsRaw = relatedTopicsMatch[1].split(',');
-          for (let item of itemsRaw) {
-            item = item.trim().replace(/^"|"$/g, '').trim();
-            if (item) relatedTopics.push(item.replace(/\\"/g, '"'));
-          }
-        }
-
-        if (verdictMatch) {
-          console.log(`✅ Regex recovery successful! Extracted verdict: ${verdictMatch[1]}`);
-          return {
-            verdict: verdictMatch[1].toUpperCase(),
-            confidence: confidenceMatch ? parseInt(confidenceMatch[1], 10) : 70,
-            headline: headlineMatch ? headlineMatch[1].replace(/\\"/g, '"') : 'Analysis Completed',
-            explanation: explanation || 'Please see the key facts for details.',
-            keyFacts,
-            warnings,
-            relatedTopics,
-            bibliography: {
-              pubmed: pubmedData,
-              clinicalTrials: trialsData,
-              fdaAlerts: fdaData
-            },
-            _modelUsed: model,
-            _recovered: true
-          };
-        }
-
-        console.error('❌ Regex recovery failed. Returning fallback object.');
-        return {
-          verdict: 'UNVERIFIED',
-          confidence: 0,
-          headline: 'Analysis returned unexpected format.',
-          explanation: rawText,
-          keyFacts: [],
-          warnings: [],
-          relatedTopics: [],
-          bibliography: {
-            pubmed: pubmedData,
-            clinicalTrials: trialsData,
-            fdaAlerts: fdaData
-          },
-          _modelUsed: model
-        };
-      }
-
-    } catch (err) {
-      const status = err.response?.status || 0;
-      const msg = err.response?.data?.error?.message || err.message || '';
-      
-      // Treat timeouts, connection errors (status 0), rate limits (429), quota issues, 500 server errors, and temporary server overloads (503) as recoverable
-      const isRecoverable = status === 429 || status === 404 || status === 503 || status === 500 || status === 0 ||
-        msg.includes('quota') || msg.includes('not found') || msg.includes('RESOURCE_EXHAUSTED') || 
-        msg.includes('timeout') || msg.includes('Network Error') || msg.includes('ENOTFOUND');
-
-      console.warn(`⚠️  ${model} (${apiVersion}): ${status} — ${msg.slice(0, 80)}`);
-
-      if (isRecoverable) {
-        lastError = err;
-        continue;
-      }
-      throw err;
+    let explanation = '';
+    const explanationMatch = jsonText.match(/"explanation"\s*:\s*"([\s\S]*?)(?:"\s*,\s*"[a-zA-Z]+"\s*:|"\s*}\s*$|$)/);
+    if (explanationMatch) {
+      explanation = explanationMatch[1].replace(/\\n/g, '\n').replace(/\\"/g, '"').trim();
     }
-  }
 
-  throw new Error(`All Gemini models unavailable. Last: ${lastError?.response?.data?.error?.message?.slice(0, 200) || lastError?.message || 'unknown'}`);
+    const keyFacts = extractJsonStringArray(jsonText, 'keyFacts');
+    const warnings = extractJsonStringArray(jsonText, 'warnings');
+    const relatedTopics = extractJsonStringArray(jsonText, 'relatedTopics');
+
+    if (verdictMatch) {
+      console.log(`✅ Regex recovery successful! Extracted verdict: ${verdictMatch[1]}`);
+      return {
+        verdict: verdictMatch[1].toUpperCase(),
+        confidence: confidenceMatch ? parseInt(confidenceMatch[1], 10) : 70,
+        headline: headlineMatch ? headlineMatch[1].replace(/\\"/g, '"') : 'Analysis Completed',
+        explanation: explanation || 'Please see the key facts for details.',
+        keyFacts,
+        warnings,
+        relatedTopics,
+        bibliography: {
+          pubmed: pubmedData,
+          clinicalTrials: trialsData,
+          fdaAlerts: fdaData
+        },
+        _modelUsed: model,
+        _recovered: true
+      };
+    }
+
+    console.error('❌ Regex recovery failed. Returning fallback object.');
+    return {
+      verdict: 'UNVERIFIED',
+      confidence: 0,
+      headline: 'Analysis returned unexpected format.',
+      explanation: rawText,
+      keyFacts: [],
+      warnings: [],
+      relatedTopics: [],
+      bibliography: {
+        pubmed: pubmedData,
+        clinicalTrials: trialsData,
+        fdaAlerts: fdaData
+      },
+      _modelUsed: model
+    };
+  }
 }
 
 module.exports = { factCheckClaim };

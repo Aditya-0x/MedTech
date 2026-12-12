@@ -20,11 +20,12 @@ function securityHeaders(req, res, next) {
   // 1. Content Security Policy (Strict, modern, and nonce-based to neutralize XSS)
   const cspDirective = [
     `default-src 'self'`,
-    `script-src 'self' 'nonce-${nonce}' 'strict-dynamic' https:`,
-    `style-src 'self' 'unsafe-inline' https://fonts.googleapis.com`,
+    `script-src 'self' 'nonce-${nonce}' 'strict-dynamic' https://accounts.google.com`,
+    `style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com`,
     `font-src 'self' https://fonts.gstatic.com`,
-    `img-src 'self' data: blob: https://res.cloudinary.com`,
-    `connect-src 'self' https://api.mistral.ai https://api.pinecone.io https://generativelanguage.googleapis.com`,
+    `img-src 'self' data: blob: https://res.cloudinary.com https://images.unsplash.com https://lh3.googleusercontent.com https://ui-avatars.com https://*.googleusercontent.com`,
+    `connect-src 'self' https://accounts.google.com https://api.mistral.ai https://generativelanguage.googleapis.com https://eutils.ncbi.nlm.nih.gov https://clinicaltrials.gov https://api.fda.gov https://ghoapi.azureedge.net https://odphp.health.gov https://api.olamaps.io`,
+    `frame-src 'self' https://accounts.google.com`,
     `frame-ancestors 'none'`,
     `base-uri 'self'`,
     `form-action 'self'`,
@@ -50,7 +51,12 @@ function securityHeaders(req, res, next) {
   res.setHeader('Permissions-Policy', 'geolocation=(self), camera=(self), microphone=()');
 
   // 7. Prevent Browser Caching of sensitive endpoint responses (HIPAA standard)
-  if (req.path.startsWith('/api/verify') || req.path.startsWith('/api/history') || req.path.startsWith('/api/auth/me')) {
+  if (
+    req.path.startsWith('/api/verify') ||
+    req.path.startsWith('/api/history') ||
+    req.path.startsWith('/api/generic') ||
+    req.path.startsWith('/api/auth')
+  ) {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('Expires', '0');

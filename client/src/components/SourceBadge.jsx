@@ -4,66 +4,94 @@ const SOURCE_CONFIG = {
   'WHO GHO': {
     label: 'WHO GHO',
     icon: '🌐',
-    color: '#00ffef',
-    bg: 'rgba(0, 255, 239, 0.08)',
-    border: 'rgba(0, 255, 239, 0.18)'
+    classes: 'text-cyan-700 dark:text-cyan-300 bg-cyan-500/10 border-cyan-500/25'
   },
   'MyHealthfinder': {
     label: 'MyHealthfinder',
     icon: '🏥',
-    color: '#39ff14',
-    bg: 'rgba(57, 255, 20, 0.08)',
-    border: 'rgba(57, 255, 20, 0.18)'
+    classes: 'text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 border-emerald-500/25'
   },
-  'Gemini 2.0 Flash': {
-    label: 'Gemini AI',
+  'Gemini 4 Hydrogen': {
+    label: 'Gemini 4 Hydrogen',
     icon: '🤖',
-    color: '#5df5c0',
-    bg: 'rgba(93, 245, 192, 0.08)',
-    border: 'rgba(93, 245, 192, 0.18)'
+    classes: 'text-primary bg-primary/10 border-primary/25'
   },
   'Mistral OCR': {
     label: 'Mistral OCR',
     icon: '👁',
-    color: '#ffab40',
-    bg: 'rgba(255, 171, 64, 0.08)',
-    border: 'rgba(255, 171, 64, 0.18)'
+    classes: 'text-amber-700 dark:text-amber-300 bg-amber-500/10 border-amber-500/25'
   }
 };
 
-export default function SourceBadge({ type, showLink = false }) {
-  let config = SOURCE_CONFIG[type];
+function formatGeminiModelLabel(rawType) {
+  const cleaned = rawType.replace(/^google\s+/i, '').trim();
+  const formatted = cleaned
+    .split(/[-\s]+/)
+    .filter(Boolean)
+    .map((word) => {
+      const lower = word.toLowerCase();
+      if (lower === 'gemini') return 'Gemini';
+      if (lower === 'hydrogen') return 'Hydrogen';
+      if (lower === 'flash') return 'Flash';
+      if (lower === 'pro') return 'Pro';
+      if (lower === 'lite') return 'Lite';
+      if (lower === 'ai') return 'AI';
+      if (/^[a-z]/.test(lower)) return lower.charAt(0).toUpperCase() + lower.slice(1);
+      return word;
+    })
+    .join(' ');
 
-  if (type && type.toLowerCase().includes('pubmed')) {
-    config = { label: 'PubMed Literature', icon: '📚', color: '#39ff14', bg: 'rgba(57, 255, 20, 0.08)', border: 'rgba(57, 255, 20, 0.18)' };
-  } else if (type && type.toLowerCase().includes('clinicaltrials')) {
-    config = { label: 'ClinicalTrials.gov', icon: '🔬', color: '#ff80ab', bg: 'rgba(255, 128, 171, 0.08)', border: 'rgba(255, 128, 171, 0.18)' };
-  } else if (type && type.toLowerCase().includes('openfda')) {
-    config = { label: 'OpenFDA Alerts', icon: '⚠️', color: '#ffab40', bg: 'rgba(255, 171, 64, 0.08)', border: 'rgba(255, 171, 64, 0.18)' };
-  } else if (type && type.toLowerCase().includes('who')) {
-    config = { label: 'WHO GHO', icon: '🌐', color: '#00ffef', bg: 'rgba(0, 255, 239, 0.08)', border: 'rgba(0, 255, 239, 0.18)' };
-  } else if (type && (type.toLowerCase().includes('healthfinder') || type.toLowerCase().includes('odphp'))) {
-    config = { label: 'MyHealthfinder', icon: '🏥', color: '#39ff14', bg: 'rgba(57, 255, 20, 0.08)', border: 'rgba(57, 255, 20, 0.18)' };
-  } else if (type && type.toLowerCase().includes('gemini')) {
-    const prettyLabel = type.replace(/gemini/i, 'Gemini').split('-').map(word => {
-        const lower = word.toLowerCase();
-        if (lower === 'gemini') return 'Gemini';
-        if (lower === 'flash') return 'Flash';
-        if (lower === 'pro') return 'Pro';
-        if (lower === 'lite') return 'Lite';
-        return word;
-    }).join(' ');
-    config = { label: prettyLabel, icon: '🤖', color: '#5df5c0', bg: 'rgba(93, 245, 192, 0.08)', border: 'rgba(93, 245, 192, 0.18)' };
-  }
+  return formatted || 'Gemini 4 Hydrogen';
+}
+
+export default function SourceBadge({ type }) {
+  const normalizedType = typeof type === 'string' ? type.trim() : '';
+  const lower = normalizedType.toLowerCase();
+  let config = SOURCE_CONFIG[normalizedType];
 
   if (!config) {
-    config = { label: type, icon: '📄', color: '#8b9ab8', bg: 'rgba(139,154,184,0.1)', border: 'rgba(139,154,184,0.2)' };
+    if (lower.includes('pubmed')) {
+      config = {
+        label: 'PubMed Literature',
+        icon: '📚',
+        classes: 'text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 border-emerald-500/25'
+      };
+    } else if (lower.includes('clinicaltrials')) {
+      config = {
+        label: 'ClinicalTrials.gov',
+        icon: '🔬',
+        classes: 'text-rose-700 dark:text-rose-300 bg-rose-500/10 border-rose-500/25'
+      };
+    } else if (lower.includes('openfda') || lower.includes('fda')) {
+      config = {
+        label: 'OpenFDA Alerts',
+        icon: '⚠️',
+        classes: 'text-amber-700 dark:text-amber-300 bg-amber-500/10 border-amber-500/25'
+      };
+    } else if (lower.includes('who')) {
+      config = SOURCE_CONFIG['WHO GHO'];
+    } else if (lower.includes('healthfinder') || lower.includes('odphp')) {
+      config = SOURCE_CONFIG['MyHealthfinder'];
+    } else if (lower.includes('mistral')) {
+      config = SOURCE_CONFIG['Mistral OCR'];
+    } else if (lower.includes('gemini')) {
+      config = {
+        label: formatGeminiModelLabel(normalizedType),
+        icon: '🤖',
+        classes: 'text-primary bg-primary/10 border-primary/25'
+      };
+    } else {
+      config = {
+        label: normalizedType || 'Clinical Source',
+        icon: '📄',
+        classes: 'text-on-surface-variant bg-surface-variant/60 border-outline-variant/50'
+      };
+    }
   }
 
   return (
     <span
-      className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full font-body text-xs whitespace-nowrap m-1"
-      style={{ color: config.color, background: config.bg, border: `1px solid ${config.border}` }}
+      className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full font-body text-xs font-medium whitespace-nowrap border ${config.classes}`}
       title={`Data source: ${config.label}`}
     >
       <span>{config.icon}</span>

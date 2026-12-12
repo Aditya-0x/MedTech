@@ -1,115 +1,250 @@
-# Med-Verify Pro 🩺
+# Med-Verify Pro
 
-Med-Verify Pro is a premium, modern, AI-powered clinical fact-checking and evidence-synthesis SaaS platform built to fight medical misinformation. The application extracts clinical claims from text or screenshots, scrubs Personal Health Information (PHI) to guarantee HIPAA compliance, cross-references them against multiple authoritative scientific databases, and employs advanced reasoning through Gemini Frontier Models to provide comprehensive, sourced verdicts.
+Med-Verify Pro is an AI-powered clinical fact-checking and evidence-synthesis platform built to combat medical misinformation. It extracts clinical claims from text or screenshots, scrubs Protected Health Information (PHI) before outbound AI dispatch, cross-references authoritative biomedical databases, and generates structured verdicts with citations using Google Gemini 4 Hydrogen (with Flash-Lite fallbacks).
 
 ---
 
-## 🚀 Key Features
+## Key Features
 
 *   **Dual Input Modes (Text & Image):**
-    *   Type a medical claim directly.
-    *   Upload social media screenshots. Built-in **Mistral OCR** automatically extracts claims from images with extreme precision.
-*   **Parallel Deep-Science Synthesis:** Fact-checks claims in real time against 5 highly authoritative databases:
-    1.  **WHO Global Health Observatory (GHO):** For global epidemiological metrics.
-    2.  **MyHealthfinder (ODPHP):** For evidence-based clinical recommendations and guidelines.
-    3.  **PubMed:** For peer-reviewed medical and scientific literature.
-    4.  **ClinicalTrials.gov:** For ongoing and completed clinical research registries.
-    5.  **OpenFDA:** For official pharmaceutical safety alerts, recalls, and warnings.
-*   **Elite Multi-Page Navigation Architecture:**
-    *   Features standalone SEO-optimized bundles for `/about.html` (**About Creator**) and `/contact.html` (**Support Portal**) dynamically compiled via Vite and Rollup.
-    *   Cross-page sessions (`medverify_user`) and color theme choices (`medverify_theme`) are synchronized natively via fast `localStorage` listeners on page mounts.
-*   **Unified Glassmorphic Header Menu:**
-    *   Entire platform navigation fits inside a single, sticky liquid-glass topbar containing **Verify**, **History**, **About**, and **Support** tabs.
-    *   Fully engineered with clamp-based paddings and `white-space: nowrap;` to prevent button height wrapping, maintaining mathematically perfect visual symmetry and zero layout overlaps on any viewport aspect ratio.
-*   **ABDM & HIPAA Zero-Data Retention Compliance:**
-    *   Scrubbing engine intercepts PHI before routing queries to external API endpoints.
-    *   Fully maps diagnostic metrics to generate interoperable FHIR R4 bundles and SNOMED-CT dictionary entries under Ayushman Bharat Digital Mission (ABDM) standards.
-*   **Gamification & SMTP Welcomes:**
-    *   Users earn **✨ +15 Points** on their real-time points badge for each claim verified.
-    *   Secure, passwordless OTP sign-ins with beautiful automated HTML welcoming letters dispatched via Nodemailer using secure SMTP relays.
+    *   Analyze typed medical claims directly.
+    *   Upload social media screenshots using **Mistral OCR** (`mistral-ocr-latest` with Pixtral & Gemini Vision fallbacks).
+*   **Parallel Deep-Science Synthesis:** Fact-checks claims concurrently against 5 authoritative databases:
+    1.  **WHO Global Health Observatory (GHO):** Global epidemiological indicators.
+    2.  **MyHealthfinder (ODPHP/HHS):** Evidence-based clinical guidelines.
+    3.  **PubMed (NCBI Entrez):** Peer-reviewed medical literature.
+    4.  **ClinicalTrials.gov:** Active and completed clinical trial registries.
+    5.  **OpenFDA:** Pharmaceutical recall alerts and enforcement reports.
+*   **TruMeds Generic Finder:** Maps brand-name drugs or prescription photos to generic equivalents with INR price-hallucination guards and nearby pharmacy lookup (Ola Maps + OpenStreetMap Overpass fallback).
+*   **Resilient Backend Architecture:**
+    *   **PostgreSQL + Prisma ORM** for users, verification history, OTPs, and audit schema.
+    *   **Circuit Breakers** around all external API calls (`who`, `healthfinder`, `pubmed`, `clinicaltrials`, `openfda`, `mistral`, `gemini`, `olamaps`, `osm`, `email`).
+    *   **ZDR PHI Scrubber** masking the 18 HIPAA Safe Harbor identifiers before external dispatch, plus HL7 FHIR R4 ABDM DocumentBundle formatting.
+*   **Authentication & Gamification:**
+    *   Email/password, passwordless OTP, and Google OAuth sign-in with JWT Bearer sessions.
+    *   Earn **+15 Points** when saving verified reports to history.
 
 ---
 
-## 🛠️ Tech Stack
+## Tech Stack
 
-*   **Frontend:** React, Vite, Rollup, Vanilla CSS Modules, Google OAuth SDK
-*   **Backend:** Node.js, Express, Mongoose (MongoDB Atlas), Nodemailer, Multer
-*   **AI & OCR Engine:** Google Gemini (Generative AI REST Fallback Agent), Mistral AI API
-*   **Design Paradigm:** Premium Liquid Glass & Material Expressive theme styles
-
----
-
-## ⚙️ Project Setup
-
-### 📋 Prerequisites
-
-*   Node.js (v18+ recommended)
-*   A **MongoDB Atlas** database cluster (or local MongoDB server)
-*   A Google Cloud project with **Google Sign-In OAuth client ID** enabled
-*   API keys for **Google Gemini** and **Mistral AI**
+| Layer | Technology |
+|-------|------------|
+| **Frontend** | React 18, Vite, Tailwind CSS v4, React Router v7 |
+| **Backend** | Node.js 20, Express, Prisma ORM, PostgreSQL 16 |
+| **AI / OCR** | Google Gemini 4 Hydrogen (`gemini-4-hydrogen`, fallbacks `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`), Mistral AI (`mistral-ocr-latest`, `pixtral-12b-2409`) |
+| **Infrastructure** | AWS CDK (TypeScript), ECS Fargate (ARM64), RDS PostgreSQL, CloudFront (OAC + `/api/*` proxy), S3, ALB, Secrets Manager |
+| **CI/CD** | GitHub Actions (OIDC, QEMU/Buildx ARM64 builds, ECR, CDK, S3/CloudFront) |
+| **Observability** | CloudWatch Logs (ECS + VPC Flow Logs), Circuit Breaker Health, `/health` dependency checks |
 
 ---
 
-### 📦 Setup Instructions
+## AWS Architecture
 
-#### 1. Clone & Clean Setup
+```text
+                    ┌─────────────────────────────────┐
+                    │         CloudFront (HTTPS)      │
+                    │  /       -> S3 (OAC SPA)        │
+                    │  /api/*  -> ALB                 │
+                    │  /health -> ALB                 │
+                    └───────────┬──────────────┬──────┘
+                                │              │
+                                ▼              ▼
+                    ┌──────────────────┐  ┌─────────────────────────┐
+                    │   S3 Bucket      │  │   ALB (HTTP default,    │
+                    │  (Static SPA)    │  │   or HTTPS w/ ACM cert) │
+                    └──────────────────┘  └────────────┬────────────┘
+                                                       │
+                                                       ▼
+┌─────────────────┐     ┌──────────────────┐     ┌─────────────────────────┐
+│ Secrets Manager │◀────│   ECS Fargate    │────▶│    RDS PostgreSQL 16    │
+│ (DB + API Keys) │     │ (ARM64, Private) │     │   (Isolated Subnets)    │
+└─────────────────┘     └────────┬─────────┘     └─────────────────────────┘
+                                 │
+                                 ▼
+                    ┌──────────────────────────┐
+                    │ External Clinical & AI   │
+                    │ APIs (Gemini, Mistral,   │
+                    │ WHO, PubMed, FDA, etc.)  │
+                    └──────────────────────────┘
+```
+
+---
+
+## Local Development
+
+### Prerequisites
+
+*   Node.js 20+
+*   Docker & Docker Compose
+*   API keys: Google Gemini (`GOOGLE_API_KEY`), Mistral AI (`MISTRAL_API_KEY`), Google OAuth (`GOOGLE_CLIENT_ID` / `VITE_GOOGLE_CLIENT_ID`)
+
+### Quick Start with Docker
+
 ```bash
+# Clone repository
 git clone https://github.com/Aditya-0x/MedTech.git
 cd MedTech
+
+# Copy environment templates
+cp server/.env.example server/.env
+cp client/.env.example client/.env
+
+# Fill in your API keys inside server/.env and client/.env
+
+# Build and start PostgreSQL, Express API, and Nginx SPA
+docker compose up -d --build
 ```
 
-#### 2. Install Dependencies
-Install packages for both client and server:
+On Windows, you can also run [start.bat](start.bat), which copies missing `.env` files, starts PostgreSQL, builds and starts the backend, pushes/migrates the Prisma schema, and launches the frontend container.
+
+*   **Frontend (Nginx on container port 8080):** `http://localhost:5173`
+*   **Backend API:** `http://localhost:5000`
+*   **Health Check:** `http://localhost:5000/health`
+*   **API Info:** `http://localhost:5000/api`
+
+### Manual Development (without Docker)
+
 ```bash
-# Install Server dependencies
+# 1. Start a local PostgreSQL 16 instance and set DATABASE_URL in server/.env
+
+# 2. Backend
 cd server
 npm install
+npx prisma generate
+npx prisma db push
+npm run dev
 
-# Install Client dependencies
-cd ../client
+# 3. Frontend (in another terminal)
+cd client
 npm install
-```
-
-#### 3. Configuration & Secrets
-
-##### Server Environment Configuration
-Create a `.env` file in the `server` directory (see [server/.env.example](server/.env.example) for template):
-```env
-PORT=5000
-MONGO_URI="mongodb+srv://<username>:<password>@cluster.mongodb.net/medverify"
-JWT_SECRET="your_secure_jwt_session_secret"
-
-# SMTP Welcomes
-SMTP_USER="your-email@gmail.com"
-SMTP_PASS="your-google-app-password"
-
-# API Keys
-GOOGLE_API_KEY="your-gemini-google-api-key"
-MISTRAL_API_KEY="your-mistral-api-key"
-```
-
-##### Client Environment Configuration
-Create a `.env` file in the `client` directory (see [client/.env.example](client/.env.example) for template):
-```env
-VITE_GOOGLE_CLIENT_ID="your-google-oauth-client-id-here.apps.googleusercontent.com"
+npm run dev
 ```
 
 ---
 
-### 🚀 Running the Application
+## AWS Deployment
 
-For native Windows platforms, simply execute the startup file at the root:
+### Prerequisites
+
+1.  **AWS Account** bootstrapped for CDK (`cdk bootstrap aws://ACCOUNT_ID/REGION`)
+2.  **IAM OIDC Identity Provider** for `token.actions.githubusercontent.com` configured in AWS IAM
+3.  *(Optional)* **ACM Certificate** & custom domain passed via CDK context (`-c certificateArn=... -c domainName=...`)
+
+### Configure GitHub Secrets
+
+In **Settings -> Secrets and variables -> Actions**, add:
+
+| Secret | Description |
+|--------|-------------|
+| `AWS_DEPLOY_ROLE_ARN` | IAM Role ARN for GitHub Actions OIDC (`MedVerify-<env>-GitHubActionsRoleArn` output) |
+| `AWS_ACCOUNT_ID` | Your AWS Account ID |
+| `GOOGLE_API_KEY` | Google Gemini API key (used in CI tests if needed) |
+| `MISTRAL_API_KEY` | Mistral AI API key |
+| `GOOGLE_CLIENT_ID` | Google OAuth Client ID (passed as `VITE_GOOGLE_CLIENT_ID` at client build time) |
+
+### Populate Runtime Secrets in AWS Secrets Manager
+
+After deploying the CDK stack (`MedVerify-staging` or `MedVerify-prod`), set plain-text string values for the created Secrets Manager secrets:
+
+*   `med-verify/<env>/google_api_key`
+*   `med-verify/<env>/mistral_api_key`
+*   `med-verify/<env>/smtp_user`
+*   `med-verify/<env>/smtp_pass`
+*   `med-verify/<env>/google_client_id`
+*   `med-verify/<env>/olamaps_client_id` *(optional)*
+*   `med-verify/<env>/olamaps_client_secret` *(optional)*
+*   `med-verify/<env>/olamaps_api_key` *(optional)*
+*   `med-verify/<env>/allowed_origins` (set to your CloudFront URL, e.g., `https://<distribution>.cloudfront.net`)
+
+*(RDS database credentials in `med-verify/<env>/db-credentials` and `JWT_SECRET` in `med-verify/<env>/app-secrets` are auto-generated by CDK and injected directly into ECS tasks via Secrets Manager.)*
+
+### Deploy
+
+**Automatic (on push to `main`):**
 ```bash
-./start.bat
+git push origin main
 ```
 
-Alternatively, you can run the services manually in separate terminals:
-*   **Start Backend:** `cd server && npm run dev`
-*   **Start Frontend:** `cd client && npm run dev`
+**Manual (GitHub Actions):**
+Run **Actions -> Deploy to AWS -> Run workflow** and choose `staging` or `prod`.
 
-The web application will open on `http://localhost:5173`.
+**Direct CDK Deploy:**
+```bash
+cd infrastructure
+npm ci
+npm run build
+npx cdk deploy -c env=staging -c account=<ACCOUNT_ID> -c region=us-east-1
+```
 
 ---
 
-## 🛡️ Medical Disclaimer
-Med-Verify Pro is designed for educational, experimental fact-checking, and clinical demonstration purposes under the NBEC 2026 guidelines. It does **not** provide clinical diagnosis, medical guidance, or patient advice. Always consult a licensed healthcare professional for any medical concerns.
+## Security Highlights
+
+*   **ZDR PHI Scrubber:** Redacts the 18 HIPAA Safe Harbor identifiers before sending text to external APIs.
+*   **Network & Secret Isolation:** RDS PostgreSQL sits in private isolated subnets with security-group ingress restricted strictly to the ECS Fargate service; database credentials are injected via ECS Secrets Manager rather than plaintext SSM parameters or task environment variables.
+*   **Security Headers & CSP:** Express (`middleware/securityHeaders.js`) and Nginx (`client/nginx.conf`) set `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`, and Content Security Policy.
+*   **Rate Limiting & Circuit Breakers:** Express rate limiters (`100 req/15min` API, `10 req/15min` auth) and per-service circuit breakers protect against upstream failures.
+*   **Production Error Masking:** ECS tasks run with `NODE_ENV=production` across both `staging` and `prod` to avoid leaking internal error details.
+
+---
+
+## Testing
+
+```bash
+# Offline deterministic unit + mocked route tests (node:test)
+node --test server/tests/unit.test.js
+
+# Check TypeScript infrastructure compilation & CDK synth
+cd infrastructure
+npx tsc --noEmit
+npm run build
+
+# Frontend production build check
+cd client
+npm run build
+```
+
+Optional live integration scripts (requiring real API keys or a running local server) live in `server/tests/` (e.g., `node server/tests/test-live-verify.js`, `node server/tests/test-generic-service.js`).
+
+---
+
+## Project Structure
+
+```text
+MedTech/
+├── api/                     # Vercel serverless entrypoint
+├── client/                  # React + Vite Frontend
+│   ├── public/              # Static assets & service worker purge script
+│   ├── src/                 # React components & API helpers
+│   ├── Dockerfile           # Multi-stage non-root Nginx (port 8080)
+│   ├── nginx.conf           # SPA routing, /api/ proxy, CSP & cache headers
+│   └── package.json
+├── infrastructure/          # AWS CDK (TypeScript)
+│   ├── bin/app.ts           # CDK app entry
+│   ├── lib/med-verify-stack.ts
+│   ├── cdk.json
+│   ├── tsconfig.json
+│   └── package.json
+├── server/                  # Express Backend
+│   ├── config/              # PostgreSQL health & connection helpers
+│   ├── middleware/          # Security headers & CSP nonces
+│   ├── prisma/              # Prisma schema & client singleton
+│   ├── routes/              # auth, verify, history, generic endpoints
+│   ├── services/            # Gemini 4 Hydrogen, Mistral OCR, WHO, PubMed, etc.
+│   ├── tests/               # Offline unit.test.js + live diagnostic scripts
+│   ├── utils/               # Circuit breaker, ZDR PHI scrubber
+│   ├── Dockerfile           # Multi-stage Node 20 production image
+│   └── package.json
+├── .github/workflows/       # GitHub Actions CI/CD (deploy.yml)
+├── docker-compose.yml       # Local PostgreSQL + server + client stack
+├── hosting_guide.md         # Vercel + PostgreSQL deployment guide
+├── start.bat                # Windows Docker startup script
+└── vercel.json              # Vercel build & SPA/API rewrites
+```
+
+---
+
+## Medical Disclaimer
+
+Med-Verify Pro is designed for educational, experimental fact-checking, and clinical demonstration purposes. It does **not** provide clinical diagnosis, medical guidance, or patient advice. Always consult a licensed healthcare professional for any medical concerns.

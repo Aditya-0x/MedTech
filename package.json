@@ -1,7 +1,7 @@
 {
   "name": "med-verify",
   "private": true,
-  "description": "Root package.json to provide dependencies for Vercel Serverless Functions",
+  "description": "Med-Verify - Clinical Fact-Checking Platform",
   "dependencies": {
     "@google/genai": "^1.0.0",
     "axios": "^1.7.7",
@@ -9,9 +9,14 @@
     "cors": "^2.8.5",
     "dotenv": "^16.4.5",
     "express": "^4.21.0",
+    "express-rate-limit": "^7.4.0",
+    "form-data": "^4.0.1",
+    "google-auth-library": "^9.14.0",
     "jsonwebtoken": "^9.0.3",
-    "mongoose": "^9.6.2",
     "multer": "^1.4.5-lts.1",
-    "nodemailer": "^8.0.7"
+    "nodemailer": "^8.0.7",
+    "pg": "^8.12.0",
+    "prisma": "^5.18.0",
+    "@prisma/client": "^5.18.0"
   }
 }

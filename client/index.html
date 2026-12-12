@@ -14,27 +14,38 @@
     <!-- Google AdSense Integration -->
     <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-8594376389200475"
          crossorigin="anonymous"></script>
-    <!-- Active Cache & Service Worker Purge (Forces Instant Live Reload) -->
+    <!-- Active Cache & Service Worker Purge (Guarded against reload loops) -->
     <script>
-      if ('serviceWorker' in navigator) {
-        navigator.serviceWorker.getRegistrations().then((registrations) => {
-          for (let registration of registrations) {
-            registration.unregister().then((success) => {
-              if (success) {
+      (function () {
+        var PURGE_RELOAD_KEY = 'medverify_sw_purged';
+
+        if ('caches' in window) {
+          caches.keys().then(function (names) {
+            return Promise.all(names.map(function (name) {
+              return caches.delete(name);
+            }));
+          }).catch(function () {});
+        }
+
+        if ('serviceWorker' in navigator) {
+          navigator.serviceWorker.getRegistrations().then(function (registrations) {
+            if (!registrations || registrations.length === 0) {
+              sessionStorage.removeItem(PURGE_RELOAD_KEY);
+              return;
+            }
+            return Promise.all(registrations.map(function (registration) {
+              return registration.unregister();
+            })).then(function (results) {
+              var anyUnregistered = results.some(Boolean);
+              if (anyUnregistered && !sessionStorage.getItem(PURGE_RELOAD_KEY)) {
+                sessionStorage.setItem(PURGE_RELOAD_KEY, '1');
                 console.log('🧹 PWA Service Worker successfully purged.');
                 window.location.reload();
               }
             });
-          }
-        });
-      }
-      if ('caches' in window) {
-        caches.keys().then((names) => {
-          for (let name of names) {
-            caches.delete(name);
-          }
-        });
-      }
+          }).catch(function () {});
+        }
+      })();
     </script>
   </head>
   <body>
