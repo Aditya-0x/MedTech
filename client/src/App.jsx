@@ -36,6 +36,7 @@ export default function App() {
   const [result, setResult] = useState(null);
   const [error, setError] = useState(null);
   const [hasImage, setHasImage] = useState(false);
+  const [submittedClaim, setSubmittedClaim] = useState('');
 
   const navigate = useNavigate();
   const location = useLocation();
@@ -211,6 +212,10 @@ export default function App() {
 
     const isFormData = payload instanceof FormData;
     setHasImage(isFormData);
+    const extractedClaim = isFormData
+      ? (typeof payload.get('claim') === 'string' ? payload.get('claim').trim() : '')
+      : (typeof payload?.claim === 'string' ? payload.claim.trim() : '');
+    setSubmittedClaim(extractedClaim);
 
     try {
       const response = await fetch(`${API_BASE}/verify`, {
@@ -249,6 +254,7 @@ export default function App() {
     setIsSaved(false);
     setIsSaving(false);
     setIsLoading(false);
+    setSubmittedClaim('');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -392,8 +398,8 @@ export default function App() {
 
                     {/* Loading View */}
                     {isLoading && (
-                      <div className="w-full py-12">
-                        <LoadingSpinner hasImage={hasImage} />
+                      <div className="w-full py-2 sm:py-4">
+                        <LoadingSpinner hasImage={hasImage} claimText={submittedClaim} />
                       </div>
                     )}
                   </div>

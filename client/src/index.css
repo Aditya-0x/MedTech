@@ -82,6 +82,97 @@
   100% { background-position: 200% 50%; }
 }
 
+@keyframes mascotFloat {
+  0%, 100% { transform: translateY(0px) rotate(0deg); }
+  50% { transform: translateY(-7px) rotate(1.5deg); }
+}
+
+@keyframes blinkEyes {
+  0%, 84%, 90%, 100% { transform: scaleY(1); }
+  87%, 93% { transform: scaleY(0.12); }
+}
+
+@keyframes heartBeatGlow {
+  0%, 100% { transform: scale(1); opacity: 0.45; }
+  20% { transform: scale(1.09); opacity: 0.78; }
+  36% { transform: scale(1.02); opacity: 0.55; }
+  52% { transform: scale(1.13); opacity: 0.85; }
+}
+
+@keyframes ecgDash {
+  0% { stroke-dashoffset: 180; opacity: 0.3; }
+  25% { opacity: 1; }
+  100% { stroke-dashoffset: 0; opacity: 0.85; }
+}
+
+@keyframes orbitSlow {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes warmFadeSlide {
+  from { opacity: 0; transform: translateY(8px) scale(0.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes waveBar {
+  0%, 100% { transform: scaleY(0.35); }
+  50% { transform: scaleY(1); }
+}
+
+@keyframes progressShine {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(220%); }
+}
+
+.animate-mascot-float {
+  animation: mascotFloat 3.6s ease-in-out infinite;
+}
+
+.animate-blink-eyes {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: blinkEyes 4.8s ease-in-out infinite;
+}
+
+.animate-heartbeat-glow {
+  animation: heartBeatGlow 2.2s ease-in-out infinite;
+}
+
+.animate-ecg-dash {
+  stroke-dasharray: 180;
+  animation: ecgDash 2.4s linear infinite;
+}
+
+.animate-orbit-slow {
+  animation: orbitSlow 14s linear infinite;
+}
+
+.animate-warm-fade-slide {
+  animation: warmFadeSlide 0.45s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-wave-bar {
+  transform-origin: bottom;
+  animation: waveBar 1s ease-in-out infinite;
+}
+
+.animate-progress-shine {
+  animation: progressShine 1.8s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-mascot-float,
+  .animate-blink-eyes,
+  .animate-heartbeat-glow,
+  .animate-ecg-dash,
+  .animate-orbit-slow,
+  .animate-wave-bar,
+  .animate-progress-shine {
+    animation: none !important;
+  }
+}
+
 @utility text-label-md {
   font-size: 0.875rem;
   line-height: 1.25rem;
