@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none">
+  <defs>
+    <linearGradient id="wing-left" x1="5" y1="15" x2="14" y2="24" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#14b8a6" />
+      <stop offset="100%" stop-color="#047857" />
+    </linearGradient>
+    <linearGradient id="wing-right" x1="13" y1="24" x2="27" y2="8" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0d9488" />
+      <stop offset="55%" stop-color="#50dcbc" />
+      <stop offset="100%" stop-color="#71f9d8" />
+    </linearGradient>
+    <linearGradient id="pulse-dot" x1="7" y1="5" x2="13" y2="11" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fda4af" />
+      <stop offset="100%" stop-color="#fb7185" />
+    </linearGradient>
+  </defs>
+  <line x1="5.5" y1="15.2" x2="14" y2="23.7" stroke="url(#wing-left)" stroke-width="5.8" stroke-linecap="round" />
+  <line x1="14" y1="23.7" x2="26.5" y2="8.2" stroke="url(#wing-right)" stroke-width="5.8" stroke-linecap="round" />
+  <circle cx="10.2" cy="8.4" r="3" fill="url(#pulse-dot)" />
+</svg>

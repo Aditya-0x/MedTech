@@ -19,6 +19,14 @@ const SAMPLE_EXPLORE_CLAIMS = [
   'Daily aspirin therapy has bleeding risks alongside cardiovascular benefit',
 ];
 
+const ROUTE_TITLES = {
+  '/': 'MedVerify',
+  '/trumeds': 'TruMeds · MedVerify',
+  '/history': 'Archive · MedVerify',
+  '/about': 'About · MedVerify',
+  '/contact': 'Contact · MedVerify',
+};
+
 export default function App() {
   const [theme, setTheme] = useState(() => {
     return localStorage.getItem('medverify_theme') || 'light';
@@ -31,6 +39,10 @@ export default function App() {
       document.documentElement.classList.remove('dark');
     }
     localStorage.setItem('medverify_theme', theme);
+    const themeMeta = document.querySelector('meta[name="theme-color"]');
+    if (themeMeta) {
+      themeMeta.setAttribute('content', theme === 'dark' ? '#141312' : '#fef8f5');
+    }
   }, [theme]);
 
   const toggleTheme = () => {
@@ -46,6 +58,10 @@ export default function App() {
 
   const navigate = useNavigate();
   const location = useLocation();
+
+  useEffect(() => {
+    document.title = ROUTE_TITLES[location.pathname] || 'Not Found · MedVerify';
+  }, [location.pathname]);
 
   // Authentication and login modal states
   const [user, setUser] = useState(null);

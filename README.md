@@ -236,7 +236,7 @@ Optional live integration scripts (requiring real API keys or a running local se
 MedTech/
 ├── api/                          # Vercel serverless entrypoint
 ├── client/                       # React + Vite Frontend
-│   ├── public/                   # aditya.jpg & service-worker purge script
+│   ├── public/                   # aditya.jpg, favicon.svg & service-worker purge script
 │   ├── src/
 │   │   ├── components/
 │   │   │   ├── About.jsx         # Zero-scroll About page & creator profile
