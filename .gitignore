@@ -30,7 +30,8 @@ cdk-outputs-*.json
 .DS_Store
 Thumbs.db
 
-# Local development test scripts
-server/tests/
+# Local development test scripts (keep automated *.test.js suites tracked for CI)
+server/tests/*
+!server/tests/*.test.js
 *.log
 
