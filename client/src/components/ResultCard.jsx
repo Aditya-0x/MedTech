@@ -1,87 +1,83 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useState } from 'react';
 import SourceBadge from './SourceBadge';
+import {
+  BookmarkIcon,
+  CheckCircleIcon,
+  ExternalArrowIcon,
+  ShieldAlertIcon,
+} from './GlassPrimitives';
 
 function isSafeHttpUrl(url) {
   return typeof url === 'string' && /^https?:\/\//i.test(url.trim());
 }
 
+const VERDICT_META = {
+  TRUE: {
+    label: 'Verified True',
+    dot: 'bg-emerald-500 dark:bg-primary-fixed',
+    text: 'text-emerald-700 dark:text-primary-fixed',
+    bar: 'linear-gradient(90deg, #006b58 0%, #50dcbc 100%)',
+  },
+  FALSE: {
+    label: 'Refuted / False',
+    dot: 'bg-rose-500 dark:bg-rose-400',
+    text: 'text-rose-700 dark:text-rose-300',
+    bar: 'linear-gradient(90deg, #be123c 0%, #fb7185 100%)',
+  },
+  MISLEADING: {
+    label: 'Misleading',
+    dot: 'bg-amber-500 dark:bg-amber-400',
+    text: 'text-amber-700 dark:text-amber-300',
+    bar: 'linear-gradient(90deg, #b45309 0%, #fbbf24 100%)',
+  },
+};
+
 export default function ResultCard({
   result,
-  onReset,
   isAuthenticated,
   isSaved,
   isSaving = false,
   onSave,
-  onSignInRequired
+  onSignInRequired,
 }) {
-  const containerRef = useRef(null);
-  const followerRef = useRef(null);
-  const rafIdRef = useRef(null);
-
-  // Interactive magnifying glass follower using refs and cancelling pending rAF frames
-  useEffect(() => {
-    const container = containerRef.current;
-    const follower = followerRef.current;
-    if (!container || !follower) return;
-
-    follower.style.pointerEvents = 'none';
-
-    const handleMouseMove = (e) => {
-      follower.style.display = 'flex';
-      const rect = container.getBoundingClientRect();
-      const x = e.clientX - rect.left;
-      const y = e.clientY - rect.top;
-
-      if (rafIdRef.current !== null) {
-        cancelAnimationFrame(rafIdRef.current);
-      }
-      rafIdRef.current = requestAnimationFrame(() => {
-        if (followerRef.current) {
-          followerRef.current.style.transform = `translate(${x - 32}px, ${y - 32}px)`;
-        }
-        rafIdRef.current = null;
-      });
-    };
-
-    const handleMouseLeave = () => {
-      if (rafIdRef.current !== null) {
-        cancelAnimationFrame(rafIdRef.current);
-        rafIdRef.current = null;
-      }
-      follower.style.display = 'none';
-    };
-
-    container.addEventListener('mousemove', handleMouseMove);
-    container.addEventListener('mouseleave', handleMouseLeave);
-
-    return () => {
-      if (rafIdRef.current !== null) {
-        cancelAnimationFrame(rafIdRef.current);
-        rafIdRef.current = null;
-      }
-      container.removeEventListener('mousemove', handleMouseMove);
-      container.removeEventListener('mouseleave', handleMouseLeave);
-    };
-  }, [result]);
+  const [activeTab, setActiveTab] = useState('overview');
+  const [copiedAnswer, setCopiedAnswer] = useState(false);
 
   if (!result) return null;
 
-  const verdict = result.verdict?.verdict || 'UNVERIFIED';
-  const confidence = Math.max(0, Math.min(100, Number(result.verdict?.confidence ?? result.confidence ?? 0) || 0));
+  const verdict = (result.verdict?.verdict || 'UNVERIFIED').toUpperCase();
+  const verdictMeta = VERDICT_META[verdict] || {
+    label: `${verdict.charAt(0)}${verdict.slice(1).toLowerCase()}`,
+    dot: 'bg-amber-500 dark:bg-amber-400',
+    text: 'text-amber-700 dark:text-amber-300',
+    bar: 'linear-gradient(90deg, #b45309 0%, #fbbf24 100%)',
+  };
+
+  const confidence = Math.max(
+    0,
+    Math.min(100, Number(result.verdict?.confidence ?? result.confidence ?? 0) || 0)
+  );
   const headline = result.verdict?.headline || '';
+  const explanation = result.verdict?.explanation || 'No summary available.';
   const keyFacts = Array.isArray(result.verdict?.keyFacts) ? result.verdict.keyFacts : [];
   const warnings = Array.isArray(result.verdict?.warnings) ? result.verdict.warnings : [];
   const relatedTopics = Array.isArray(result.verdict?.relatedTopics) ? result.verdict.relatedTopics : [];
 
   const pubmedList = Array.isArray(result.sources?.pubmed)
     ? result.sources.pubmed
-    : (Array.isArray(result.verdict?.bibliography?.pubmed) ? result.verdict.bibliography.pubmed : []);
+    : Array.isArray(result.verdict?.bibliography?.pubmed)
+      ? result.verdict.bibliography.pubmed
+      : [];
   const clinicalTrialsList = Array.isArray(result.sources?.clinicalTrials)
     ? result.sources.clinicalTrials
-    : (Array.isArray(result.verdict?.bibliography?.clinicalTrials) ? result.verdict.bibliography.clinicalTrials : []);
+    : Array.isArray(result.verdict?.bibliography?.clinicalTrials)
+      ? result.verdict.bibliography.clinicalTrials
+      : [];
   const fdaAlertsList = Array.isArray(result.sources?.fdaAlerts)
     ? result.sources.fdaAlerts
-    : (Array.isArray(result.verdict?.bibliography?.fdaAlerts) ? result.verdict.bibliography.fdaAlerts : []);
+    : Array.isArray(result.verdict?.bibliography?.fdaAlerts)
+      ? result.verdict.bibliography.fdaAlerts
+      : [];
   const whoSources = Array.isArray(result.sources?.who) ? result.sources.who : [];
   const healthfinderSources = Array.isArray(result.sources?.healthfinder) ? result.sources.healthfinder : [];
 
@@ -92,361 +88,361 @@ export default function ResultCard({
     whoSources.length +
     healthfinderSources.length;
 
+  const activeSourceBadges = [
+    pubmedList.length > 0 && 'PubMed',
+    clinicalTrialsList.length > 0 && 'ClinicalTrials',
+    whoSources.length > 0 && 'WHO GHO',
+    healthfinderSources.length > 0 && 'MyHealthfinder',
+    fdaAlertsList.length > 0 && 'OpenFDA',
+  ].filter(Boolean);
+
   const rawDate = result.savedAt || result.meta?.timestamp;
   const parsedDate = rawDate ? new Date(rawDate) : null;
-  const dateStr = parsedDate && !Number.isNaN(parsedDate.getTime())
-    ? parsedDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
-    : 'Recently';
+  const dateStr =
+    parsedDate && !Number.isNaN(parsedDate.getTime())
+      ? parsedDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+      : '';
 
   const geminiSourceEntry = Array.isArray(result.meta?.dataSourcesQueried)
-    ? result.meta.dataSourcesQueried.find((item) => typeof item === 'string' && item.toLowerCase().includes('gemini'))
+    ? result.meta.dataSourcesQueried.find(
+        (item) => typeof item === 'string' && item.toLowerCase().includes('gemini')
+      )
     : null;
   const modelUsed = result.meta?.modelUsed || result.verdict?._modelUsed || geminiSourceEntry || null;
 
+  const handleCopySummary = () => {
+    const copyText = [headline, explanation].filter(Boolean).join('\n\n');
+    navigator.clipboard?.writeText(copyText).catch(() => {});
+    setCopiedAnswer(true);
+    setTimeout(() => setCopiedAnswer(false), 1600);
+  };
+
+  const tabs = [
+    { id: 'overview', label: 'Overview' },
+    { id: 'takeaways', label: 'Takeaways' },
+    { id: 'sources', label: `Sources${totalSources > 0 ? ` (${totalSources})` : ''}` },
+  ];
+
   return (
-    <div className="w-full max-w-6xl mx-auto flex flex-col items-center animate-fade-in-up" id="result-card">
-
-      {/* Verification Header / Hero */}
-      <section className="w-full max-w-5xl flex flex-col items-center text-center mb-10">
-
-        <div className="inline-flex items-center gap-3 px-6 py-2 rounded-full bg-primary-fixed border border-outline/10 mb-6">
-          <span className="material-symbols-outlined text-primary text-xl" style={{ fontVariationSettings: "'FILL' 1" }}>
-            {verdict === 'TRUE' ? 'verified' : verdict === 'FALSE' ? 'cancel' : 'warning'}
-          </span>
-          <span className="font-body font-bold text-sm tracking-widest uppercase text-on-primary-fixed">
-            {verdict} Consensus ({confidence}%)
-          </span>
-        </div>
-
-        <h1 className="font-headline text-3xl md:text-4xl lg:text-5xl text-on-background leading-tight mb-4 max-w-4xl">
-          "{result.claim}"
-        </h1>
-
-        {headline && (
-          <p className="font-body text-lg md:text-xl text-on-surface-variant leading-relaxed mb-5 max-w-3xl">
-            {headline}
-          </p>
-        )}
-
-        <div className="flex flex-wrap items-center justify-center gap-3 text-on-surface-variant font-body text-sm mb-6">
-          <span className="flex items-center gap-1.5">
-            <span className="material-symbols-outlined text-[18px]">calendar_today</span> Analyzed {dateStr}
-          </span>
-          <span className="w-1 h-1 rounded-full bg-outline-variant"></span>
-          <span className="flex items-center gap-1.5">
-            <span className="material-symbols-outlined text-[18px]">source</span> {totalSources} Sources Queried
-          </span>
-          {modelUsed && (
+    <article className="w-full flex flex-col gap-4 text-left animate-fade-in-up" id="result-card">
+      {/* Subtle Top Context Line (matches Gemini "Saturday · Punjab") */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="inline-flex items-center gap-2 font-ui text-xs text-on-surface-variant dark:text-white/60">
+          <span className={`w-2 h-2 rounded-full shrink-0 ${verdictMeta.dot}`} aria-hidden="true" />
+          <span className={`font-semibold ${verdictMeta.text}`}>{verdictMeta.label}</span>
+          <span aria-hidden="true">·</span>
+          <span className="tabular-nums">{confidence}% confidence</span>
+          {dateStr && (
             <>
-              <span className="w-1 h-1 rounded-full bg-outline-variant"></span>
-              <SourceBadge type={modelUsed} />
+              <span aria-hidden="true">·</span>
+              <span>{dateStr}</span>
             </>
           )}
-          {result.ocrExtracted && (
-            <SourceBadge type="Mistral OCR" />
-          )}
         </div>
 
-        <div className="flex flex-wrap justify-center gap-4">
+        {/* Save & Copy subtle icon-pill actions */}
+        <div className="flex items-center gap-1.5">
           <button
             type="button"
-            className="bg-primary-container text-white px-6 py-2 rounded-full font-body text-sm font-semibold hover:bg-primary-container/90 transition-colors"
-            onClick={onReset}
+            onClick={handleCopySummary}
+            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full font-ui text-[11.5px] font-medium text-on-surface-variant dark:text-white/60 hover:text-on-surface dark:hover:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
           >
-            Verify Another Claim
+            <span>{copiedAnswer ? 'Copied' : 'Copy'}</span>
           </button>
+
           {isAuthenticated ? (
             <button
               type="button"
-              className={`px-6 py-2 rounded-full font-body text-sm font-semibold transition-colors border ${isSaved ? 'bg-surface-container-highest text-on-surface-variant border-outline-variant cursor-default' : 'bg-surface text-primary border-primary hover:bg-primary/5 disabled:opacity-60'}`}
+              id="save-report-btn"
               onClick={onSave}
               disabled={isSaved || isSaving}
+              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full font-ui text-[11.5px] font-medium transition-colors cursor-pointer disabled:cursor-default ${
+                isSaved
+                  ? 'text-primary dark:text-primary-fixed bg-primary/10 dark:bg-primary-fixed/10'
+                  : 'text-on-surface-variant dark:text-white/65 hover:text-on-surface dark:hover:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08]'
+              }`}
             >
-              {isSaving ? '⏳ Saving...' : isSaved ? '✓ Saved to History' : '📥 Save to History'}
+              {isSaved ? <CheckCircleIcon className="w-3.5 h-3.5" /> : <BookmarkIcon filled={isSaving} className="w-3.5 h-3.5" />}
+              <span>{isSaving ? 'Saving...' : isSaved ? 'Saved' : 'Save'}</span>
             </button>
           ) : (
             <button
               type="button"
-              className="px-6 py-2 rounded-full font-body text-sm font-semibold transition-colors border bg-surface text-primary border-primary hover:bg-primary/5"
+              id="save-report-signin-btn"
               onClick={onSignInRequired}
+              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full font-ui text-[11.5px] font-medium text-on-surface-variant dark:text-white/65 hover:text-on-surface dark:hover:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
             >
-              📥 Save to History (Sign In)
+              <BookmarkIcon className="w-3.5 h-3.5" />
+              <span>Save</span>
             </button>
           )}
         </div>
-      </section>
+      </div>
 
-      {/* Detailed Breakdown Grid */}
-      <section className="w-full relative">
-        <div className="flex items-center justify-between border-b border-outline-variant/60 pb-4 mb-6">
-          <h2 className="font-headline text-3xl text-on-surface">Evidence Breakdown</h2>
-          <p className="font-body text-sm text-on-surface-variant flex items-center gap-2">
-            <span className="material-symbols-outlined text-primary text-[18px]">travel_explore</span> Explore the data
+      {/* Hero Row: Clear Headline Answer + Segmented Inline Pill Tabs (mirrors `16°C | [Temperature|Precip|Wind]`) */}
+      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+        <div className="flex-1 min-w-0">
+          <h2 className="font-ui text-xl sm:text-2xl font-medium tracking-[-0.02em] text-on-surface dark:text-white leading-snug">
+            {headline || `"${result.claim}"`}
+          </h2>
+        </div>
+
+        {/* Segmented pill tabs */}
+        <div className="inline-flex items-center gap-1 self-start md:self-auto shrink-0" role="tablist" aria-label="Result sections">
+          {tabs.map((tab) => {
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setActiveTab(tab.id)}
+                className={`px-3.5 py-1.5 rounded-full font-ui text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  active
+                    ? 'bg-black/[0.07] dark:bg-white/[0.11] text-on-surface dark:text-white'
+                    : 'text-on-surface-variant/75 dark:text-white/55 hover:text-on-surface dark:hover:text-white hover:bg-black/[0.035] dark:hover:bg-white/[0.05]'
+                }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Tab Content directly on open canvas (no heavy bordered card boxes!) */}
+      {activeTab === 'overview' && (
+        <div className="flex flex-col gap-5 animate-fade-in-up">
+          <p className="font-body text-[15px] sm:text-base text-on-surface/85 dark:text-white/80 leading-relaxed max-w-[66ch]">
+            {explanation}
           </p>
-        </div>
 
-        {/* The interactive container */}
-        <div ref={containerRef} className="relative w-full cursor-crosshair pb-12" id="evidence-container">
-
-          <div
-            ref={followerRef}
-            className="pointer-events-none absolute hidden items-center justify-center w-16 h-16 bg-surface-container-low/60 border border-outline-variant/40 rounded-full backdrop-blur-md z-50 transition-transform duration-75 ease-out shadow-[0_4px_20px_rgba(58,48,42,0.08)]"
-            id="mag-glass-follower"
-          >
-            <span className="material-symbols-outlined text-primary text-2xl" style={{ fontVariationSettings: "'FILL' 0" }}>search_insights</span>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">
-
-            {/* Card 1: Detailed Explanation */}
-            <article className="col-span-1 lg:col-span-2 bg-surface-container-lowest border border-outline/10 rounded-lg p-8 lg:p-12 hover:border-primary/30 transition-colors duration-500">
-              <div className="flex justify-between items-start mb-8">
-                <div className="inline-flex items-center justify-center w-12 h-12 rounded-full bg-secondary-container text-on-secondary-container">
-                  <span className="material-symbols-outlined" style={{ fontVariationSettings: "'FILL' 1" }}>biotech</span>
-                </div>
-                <span className="font-body text-xs font-bold text-primary tracking-wider uppercase bg-primary-fixed px-3 py-1 rounded-full">
-                  {confidence > 80 ? 'High Confidence' : confidence > 50 ? 'Moderate Confidence' : 'Low Confidence'}
-                </span>
-              </div>
-              <h3 className="font-headline text-2xl text-on-surface mb-4">Contextual Analysis</h3>
-              <p className="font-body text-on-surface-variant leading-relaxed mb-6">
-                {result.verdict?.explanation || 'No clinical synthesis details available.'}
-              </p>
-              <div className="w-full h-1 bg-surface-variant rounded-full overflow-hidden">
-                <div className="h-full bg-primary rounded-full transition-all duration-1000" style={{ width: `${confidence}%` }}></div>
-              </div>
-              <p className="font-body text-xs text-secondary mt-3 text-right">{confidence}% Certainty Alignment</p>
-
-              {relatedTopics.length > 0 && (
-                <div className="mt-6 pt-5 border-t border-outline-variant/30">
-                  <p className="font-body text-xs font-bold uppercase tracking-wider text-secondary mb-2.5">Related Clinical Topics</p>
-                  <div className="flex flex-wrap gap-2">
-                    {relatedTopics.map((topic, idx) => (
-                      <span
-                        key={idx}
-                        className="px-3 py-1 rounded-full bg-surface-container text-on-surface-variant font-body text-xs border border-outline-variant/40"
-                      >
-                        {topic}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </article>
-
-            {/* Card 2: Key Facts / Nuance */}
-            <article className="col-span-1 bg-surface-container-lowest border border-outline/10 rounded-lg p-8 hover:border-primary/30 transition-colors duration-500 flex flex-col justify-between">
-              <div>
-                <div className="mb-6">
-                  <span className="material-symbols-outlined text-tertiary text-3xl" style={{ fontVariationSettings: "'FILL' 0" }}>balance</span>
-                </div>
-                <h3 className="font-headline text-xl text-on-surface mb-3">Key Facts & Nuance</h3>
-                <ul className="font-body text-sm text-on-surface-variant leading-relaxed mb-6 space-y-3">
-                  {keyFacts.length > 0 ? (
-                    keyFacts.slice(0, 5).map((fact, idx) => (
-                      <li key={idx} className="flex gap-2">
-                        <span className="text-primary">•</span>
-                        <span>{fact}</span>
-                      </li>
-                    ))
-                  ) : (
-                    <li>No key facts extracted.</li>
-                  )}
-                </ul>
-              </div>
-            </article>
-
-            {/* Card 3: Warnings (If any) */}
-            {warnings.length > 0 && (
-              <article className="col-span-1 bg-error-container/30 border border-error/20 rounded-lg p-8 hover:border-error/50 transition-colors duration-500">
-                <div className="mb-6">
-                  <span className="material-symbols-outlined text-error text-3xl" style={{ fontVariationSettings: "'FILL' 0" }}>warning</span>
-                </div>
-                <h3 className="font-headline text-xl text-on-surface mb-3">Safety Warnings</h3>
-                <ul className="font-body text-sm text-on-surface-variant leading-relaxed space-y-2">
-                  {warnings.map((warn, idx) => (
-                    <li key={idx} className="text-on-error-container">{warn}</li>
-                  ))}
-                </ul>
-              </article>
-            )}
-
-            {/* Card 4: Source Quality Matrix */}
-            <article className={`bg-surface-container-lowest border border-outline/10 rounded-lg p-8 hover:border-primary/30 transition-colors duration-500 relative overflow-hidden group ${warnings.length > 0 ? 'col-span-1 md:col-span-2 lg:col-span-2' : 'col-span-1 md:col-span-2 lg:col-span-3'}`}>
-              <div className="absolute inset-0 bg-gradient-to-br from-surface-container-low to-transparent opacity-50 pointer-events-none"></div>
-              <h3 className="font-headline text-xl text-on-surface mb-6 relative z-10">Source Matrix</h3>
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-6 relative z-10 mb-6">
-                <div>
-                  <p className="font-body text-xs text-secondary mb-1">PubMed Lit</p>
-                  <p className="font-headline text-2xl text-on-surface">{pubmedList.length}</p>
-                </div>
-                <div>
-                  <p className="font-body text-xs text-secondary mb-1">Clinical Trials</p>
-                  <p className="font-headline text-2xl text-on-surface">{clinicalTrialsList.length}</p>
-                </div>
-                <div>
-                  <p className="font-body text-xs text-secondary mb-1">WHO Data</p>
-                  <p className="font-headline text-2xl text-on-surface">{whoSources.length}</p>
-                </div>
-                <div>
-                  <p className="font-body text-xs text-secondary mb-1">MyHealthfinder</p>
-                  <p className="font-headline text-2xl text-on-surface">{healthfinderSources.length}</p>
-                </div>
-                <div>
-                  <p className="font-body text-xs text-secondary mb-1">OpenFDA Alerts</p>
-                  <p className="font-headline text-2xl text-on-surface">{fdaAlertsList.length}</p>
-                </div>
-              </div>
-              <div className="flex flex-wrap gap-2 relative z-10">
-                {pubmedList.length > 0 && <SourceBadge type="PubMed" />}
-                {clinicalTrialsList.length > 0 && <SourceBadge type="ClinicalTrials" />}
-                {whoSources.length > 0 && <SourceBadge type="WHO GHO" />}
-                {healthfinderSources.length > 0 && <SourceBadge type="MyHealthfinder" />}
-                {fdaAlertsList.length > 0 && <SourceBadge type="OpenFDA" />}
-              </div>
-            </article>
-
-          </div>
-        </div>
-      </section>
-
-      {/* PubMed Academic Literature */}
-      {pubmedList.length > 0 && (
-        <section className="w-full max-w-6xl mt-8 pb-12">
-          <h2 className="font-headline text-2xl text-on-surface mb-6 border-b border-outline-variant/60 pb-2">Academic Literature (PubMed)</h2>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            {pubmedList.slice(0, 4).map((paper, idx) => (
-              <div key={idx} className="bg-surface-container-lowest border border-outline/10 rounded-lg p-6 hover:border-primary/30 transition-colors">
-                <div className="font-body text-xs text-secondary mb-2">📅 {paper.year || 'N/A'} · {paper.journal || 'PubMed'}</div>
-                <h4 className="font-headline text-lg text-on-surface mb-2 leading-snug">{paper.title}</h4>
-                {paper.authors && <div className="font-body text-sm text-on-surface-variant mb-4 line-clamp-2">By {paper.authors}</div>}
-                {isSafeHttpUrl(paper.url) && (
-                  <a href={paper.url} target="_blank" rel="noopener noreferrer" className="font-body text-sm text-primary hover:underline">
-                    View on PubMed ↗
-                  </a>
-                )}
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
-
-      {/* Clinical Trials */}
-      {clinicalTrialsList.length > 0 && (
-        <section className="w-full max-w-6xl mt-4 pb-12">
-          <h2 className="font-headline text-2xl text-on-surface mb-6 border-b border-outline-variant/60 pb-2">Clinical Trials (ClinicalTrials.gov)</h2>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            {clinicalTrialsList.slice(0, 4).map((trial, idx) => (
-              <div key={trial.nctId || idx} className="bg-surface-container-lowest border border-outline/10 rounded-lg p-6 hover:border-primary/30 transition-colors">
-                <div className="flex flex-wrap items-center gap-2 font-body text-xs text-secondary mb-2">
-                  {trial.nctId && <span className="font-bold text-primary">{trial.nctId}</span>}
-                  {trial.status && <span>· {trial.status}</span>}
-                  {trial.phase && <span>· {trial.phase}</span>}
-                </div>
-                <h4 className="font-headline text-lg text-on-surface mb-2 leading-snug">{trial.title}</h4>
-                {Array.isArray(trial.conditions) && trial.conditions.length > 0 && (
-                  <div className="font-body text-xs text-on-surface-variant mb-3">
-                    Conditions: {trial.conditions.join(', ')}
-                  </div>
-                )}
-                {isSafeHttpUrl(trial.url) && (
-                  <a href={trial.url} target="_blank" rel="noopener noreferrer" className="font-body text-sm text-primary hover:underline">
-                    View Trial ↗
-                  </a>
-                )}
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
-
-      {/* OpenFDA Safety Alerts & Recalls */}
-      {fdaAlertsList.length > 0 && (
-        <section className="w-full max-w-6xl mt-4 pb-12">
-          <h2 className="font-headline text-2xl text-on-surface mb-6 border-b border-outline-variant/60 pb-2">OpenFDA Safety Alerts & Recalls</h2>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            {fdaAlertsList.slice(0, 4).map((alert, idx) => (
-              <div key={alert.recallNumber || idx} className="bg-error-container/15 border border-error/25 rounded-lg p-6">
-                <div className="flex flex-wrap items-center justify-between gap-2 font-body text-xs mb-2">
-                  <span className="font-bold text-error">Recall #{alert.recallNumber || 'N/A'}</span>
-                  <span className="px-2.5 py-0.5 rounded-full bg-surface-container text-on-surface-variant border border-outline-variant/40">
-                    {[alert.classification, alert.status].filter(Boolean).join(' · ') || 'Alert'}
+          {/* Compact horizontal takeaway strip (mirrors Gemini 4pm | 5pm | 6pm clean open strip) */}
+          {keyFacts.length > 0 && (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-4 border-t border-black/[0.06] dark:border-white/[0.08]">
+              {keyFacts.slice(0, 3).map((fact, idx) => (
+                <div key={idx} className="flex flex-col gap-1">
+                  <span className="font-ui text-[11px] font-semibold text-primary dark:text-primary-fixed tabular-nums">
+                    0{idx + 1}
                   </span>
-                </div>
-                <h4 className="font-headline text-lg text-on-surface mb-2 leading-snug">{alert.productDescription}</h4>
-                {alert.reasonForRecall && (
-                  <p className="font-body text-sm text-on-surface-variant mb-3 leading-relaxed">
-                    {alert.reasonForRecall}
+                  <p className="font-body text-xs sm:text-[13px] text-on-surface-variant dark:text-white/70 leading-relaxed">
+                    {fact}
                   </p>
-                )}
-                <div className="font-body text-xs text-secondary flex flex-wrap gap-3">
-                  {alert.recallingFirm && <span>Firm: {alert.recallingFirm}</span>}
-                  {alert.recallInitiationDate && alert.recallInitiationDate !== 'N/A' && (
-                    <span>Initiated: {alert.recallInitiationDate}</span>
-                  )}
                 </div>
-              </div>
-            ))}
-          </div>
-        </section>
+              ))}
+            </div>
+          )}
+
+          {warnings.length > 0 && (
+            <div className="pt-3 border-t border-rose-500/20 flex items-start gap-2.5 text-rose-700 dark:text-rose-300">
+              <ShieldAlertIcon className="w-4 h-4 mt-0.5 shrink-0" />
+              <p className="font-body text-xs sm:text-[13px] leading-relaxed">
+                {warnings[0]}
+              </p>
+            </div>
+          )}
+        </div>
       )}
 
-      {/* WHO Global Health Observatory */}
-      {whoSources.length > 0 && (
-        <section className="w-full max-w-6xl mt-4 pb-12">
-          <h2 className="font-headline text-2xl text-on-surface mb-6 border-b border-outline-variant/60 pb-2">WHO Global Health Observatory</h2>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            {whoSources.slice(0, 6).map((item, idx) => {
-              const formattedValue = item.value !== null && item.value !== undefined && !Number.isNaN(Number(item.value))
-                ? Number(item.value).toFixed(2)
-                : (item.value ?? 'N/A');
-              return (
-                <div key={idx} className="bg-surface-container-lowest border border-outline/10 rounded-lg p-6 hover:border-primary/30 transition-colors">
-                  <div className="font-body text-xs text-secondary mb-2">
-                    🌐 {item.country || 'Global'}{item.year ? ` · ${item.year}` : ''}
+      {activeTab === 'takeaways' && (
+        <div className="flex flex-col gap-5 pt-2 animate-fade-in-up">
+          <div>
+            <div className="flex items-center justify-between font-ui text-xs text-on-surface-variant dark:text-white/60 mb-2">
+              <span>Evidence Alignment</span>
+              <span className="font-semibold text-on-surface dark:text-white tabular-nums">{confidence}%</span>
+            </div>
+            <div className="w-full h-1.5 bg-black/[0.06] dark:bg-white/[0.08] rounded-full overflow-hidden">
+              <div
+                className="h-full rounded-full transition-all duration-700"
+                style={{ width: `${confidence}%`, background: verdictMeta.bar }}
+              />
+            </div>
+          </div>
+
+          <ul className="space-y-3 font-body text-sm sm:text-[15px] text-on-surface-variant dark:text-white/75 leading-relaxed">
+            {keyFacts.length > 0 ? (
+              keyFacts.slice(0, 5).map((fact, idx) => (
+                <li key={idx} className="flex items-start gap-2.5">
+                  <span className="w-1.5 h-1.5 rounded-full bg-primary dark:bg-primary-fixed mt-2 shrink-0" />
+                  <span>{fact}</span>
+                </li>
+              ))
+            ) : (
+              <li className="text-on-surface-variant/65 dark:text-white/50">No extra takeaways listed.</li>
+            )}
+          </ul>
+
+          {warnings.length > 0 && (
+            <div className="rounded-2xl p-4 bg-rose-500/[0.06] dark:bg-rose-500/[0.08] border border-rose-500/20">
+              <div className="flex items-center gap-2 mb-1.5 text-rose-700 dark:text-rose-300 font-ui text-xs font-semibold">
+                <ShieldAlertIcon className="w-4 h-4" />
+                <span>Precautions</span>
+              </div>
+              <ul className="font-body text-xs sm:text-sm text-rose-900/85 dark:text-rose-100/80 space-y-1">
+                {warnings.map((w, idx) => (
+                  <li key={idx}>{w}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {relatedTopics.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 pt-2">
+              {relatedTopics.map((topic, idx) => (
+                <span
+                  key={idx}
+                  className="px-3 py-1 rounded-full bg-black/[0.04] dark:bg-white/[0.06] font-ui text-xs text-on-surface-variant dark:text-white/70"
+                >
+                  {topic}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {activeTab === 'sources' && (
+        <div className="flex flex-col gap-5 pt-2 animate-fade-in-up">
+          {(activeSourceBadges.length > 0 || modelUsed) && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {modelUsed && <SourceBadge type={modelUsed} />}
+              {result.ocrExtracted && <SourceBadge type="Mistral OCR" />}
+              {activeSourceBadges.map((badge) => (
+                <SourceBadge key={badge} type={badge} />
+              ))}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {pubmedList.slice(0, 4).map((paper, idx) => (
+              <div
+                key={`pm-${idx}`}
+                className="p-4 rounded-2xl bg-black/[0.03] dark:bg-white/[0.04] border border-black/[0.06] dark:border-white/[0.07] flex flex-col justify-between gap-2"
+              >
+                <div>
+                  <div className="font-ui text-[11px] text-on-surface-variant/70 dark:text-white/50 mb-1">
+                    PubMed · {paper.year || 'N/A'}
                   </div>
-                  <h4 className="font-headline text-lg text-on-surface mb-2 leading-snug">{item.name || item.indicator}</h4>
-                  <p className="font-body text-sm text-primary font-semibold">Indicator Value: {formattedValue}</p>
+                  <p className="font-ui text-xs sm:text-[13px] font-medium text-on-surface dark:text-white leading-snug line-clamp-2">
+                    {paper.title}
+                  </p>
+                </div>
+                {isSafeHttpUrl(paper.url) && (
+                  <a
+                    href={paper.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 font-ui text-xs font-semibold text-primary dark:text-primary-fixed hover:underline"
+                  >
+                    <span>Read Study</span>
+                    <ExternalArrowIcon />
+                  </a>
+                )}
+              </div>
+            ))}
+
+            {clinicalTrialsList.slice(0, 2).map((trial, idx) => (
+              <div
+                key={`ct-${trial.nctId || idx}`}
+                className="p-4 rounded-2xl bg-black/[0.03] dark:bg-white/[0.04] border border-black/[0.06] dark:border-white/[0.07] flex flex-col justify-between gap-2"
+              >
+                <div>
+                  <div className="font-ui text-[11px] text-primary dark:text-primary-fixed font-semibold mb-1">
+                    {trial.nctId || 'Clinical Trial'}
+                  </div>
+                  <p className="font-ui text-xs sm:text-[13px] font-medium text-on-surface dark:text-white leading-snug line-clamp-2">
+                    {trial.title}
+                  </p>
+                </div>
+                {isSafeHttpUrl(trial.url) && (
+                  <a
+                    href={trial.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 font-ui text-xs font-semibold text-primary dark:text-primary-fixed hover:underline"
+                  >
+                    <span>View Trial</span>
+                    <ExternalArrowIcon />
+                  </a>
+                )}
+              </div>
+            ))}
+
+            {healthfinderSources.slice(0, 2).map((topic, idx) => (
+              <div
+                key={`hf-${idx}`}
+                className="p-4 rounded-2xl bg-black/[0.03] dark:bg-white/[0.04] border border-black/[0.06] dark:border-white/[0.07] flex flex-col justify-between gap-2"
+              >
+                <div>
+                  <div className="font-ui text-[11px] text-on-surface-variant/70 dark:text-white/50 mb-1">
+                    ODPHP Healthfinder
+                  </div>
+                  <p className="font-ui text-xs sm:text-[13px] font-medium text-on-surface dark:text-white leading-snug line-clamp-2">
+                    {topic.title}
+                  </p>
+                </div>
+                {isSafeHttpUrl(topic.url) && (
+                  <a
+                    href={topic.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 font-ui text-xs font-semibold text-primary dark:text-primary-fixed hover:underline"
+                  >
+                    <span>Read Guide</span>
+                    <ExternalArrowIcon />
+                  </a>
+                )}
+              </div>
+            ))}
+
+            {whoSources.slice(0, 2).map((item, idx) => {
+              const formattedValue =
+                item.value !== null && item.value !== undefined && !Number.isNaN(Number(item.value))
+                  ? Number(item.value).toFixed(2)
+                  : item.value ?? 'N/A';
+              return (
+                <div
+                  key={`who-${idx}`}
+                  className="p-4 rounded-2xl bg-black/[0.03] dark:bg-white/[0.04] border border-black/[0.06] dark:border-white/[0.07]"
+                >
+                  <div className="font-ui text-[11px] text-on-surface-variant/70 dark:text-white/50 mb-1">
+                    WHO · {item.country || 'Global'} {item.year || ''}
+                  </div>
+                  <p className="font-ui text-xs sm:text-[13px] font-medium text-on-surface dark:text-white leading-snug line-clamp-2 mb-1">
+                    {item.name || item.indicator}
+                  </p>
+                  <span className="font-ui text-xs text-primary dark:text-primary-fixed font-semibold tabular-nums">
+                    Value: {formattedValue}
+                  </span>
                 </div>
               );
             })}
           </div>
-        </section>
-      )}
 
-      {/* MyHealthfinder Guidelines */}
-      {healthfinderSources.length > 0 && (
-        <section className="w-full max-w-6xl mt-4 pb-12">
-          <h2 className="font-headline text-2xl text-on-surface mb-6 border-b border-outline-variant/60 pb-2">MyHealthfinder Guidelines (ODPHP)</h2>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            {healthfinderSources.slice(0, 4).map((topic, idx) => (
-              <div key={idx} className="bg-surface-container-lowest border border-outline/10 rounded-lg p-6 hover:border-primary/30 transition-colors">
-                {topic.category && <div className="font-body text-xs text-secondary mb-2">🏥 {topic.category}</div>}
-                <h4 className="font-headline text-lg text-on-surface mb-2 leading-snug">{topic.title}</h4>
-                {topic.content && (
-                  <p className="font-body text-sm text-on-surface-variant mb-4 line-clamp-3 leading-relaxed">
-                    {topic.content}
-                  </p>
-                )}
-                {isSafeHttpUrl(topic.url) && (
-                  <a href={topic.url} target="_blank" rel="noopener noreferrer" className="font-body text-sm text-primary hover:underline">
-                    Read Guideline ↗
-                  </a>
-                )}
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
+          {fdaAlertsList.length > 0 && (
+            <div className="p-4 rounded-2xl bg-rose-500/[0.05] border border-rose-500/20">
+              <p className="font-ui text-xs font-semibold text-rose-700 dark:text-rose-300 mb-1">
+                OpenFDA Alerts ({fdaAlertsList.length})
+              </p>
+              <p className="font-body text-xs text-on-surface-variant dark:text-white/70">
+                {fdaAlertsList[0].productDescription}: {fdaAlertsList[0].reasonForRecall}
+              </p>
+            </div>
+          )}
 
-      {/* Extracted Text (Optional) */}
-      {result.ocrExtracted && (
-        <div className="w-full max-w-3xl mx-auto mt-4 mb-24 bg-surface-container-lowest rounded-lg p-6 border border-outline/10">
-          <h4 className="font-headline text-lg text-on-surface mb-2">OCR Extracted Text</h4>
-          <p className="font-body text-sm text-on-surface-variant whitespace-pre-wrap">{result.ocrExtracted}</p>
+          {result.ocrExtracted && (
+            <div className="p-4 rounded-2xl bg-black/[0.03] dark:bg-white/[0.04] border border-black/[0.06] dark:border-white/[0.07]">
+              <p className="font-ui text-[11px] font-semibold uppercase tracking-[0.05em] text-on-surface-variant/65 dark:text-white/50 mb-1">
+                Extracted Screenshot Text
+              </p>
+              <p className="font-body text-xs text-on-surface-variant dark:text-white/70 whitespace-pre-wrap">
+                {result.ocrExtracted}
+              </p>
+            </div>
+          )}
         </div>
       )}
-
-    </div>
+    </article>
   );
 }

@@ -1,7 +1,35 @@
 import React, { useState, useEffect } from 'react';
 import { API_BASE, parseJsonSafe } from '../utils/api';
+import {
+  CheckCircleIcon,
+  ExternalArrowIcon,
+  GlassCard,
+  PinIcon,
+  ShieldAlertIcon,
+} from './GlassPrimitives';
 
-export default function Contact({ user }) {
+const CHANNELS = [
+  {
+    label: 'Email',
+    value: 'adive00001@gmail.com',
+    href: 'mailto:adive00001@gmail.com',
+    external: false,
+  },
+  {
+    label: 'GitHub',
+    value: 'github.com/Aditya-0x',
+    href: 'https://github.com/Aditya-0x',
+    external: true,
+  },
+  {
+    label: 'LinkedIn',
+    value: 'linkedin.com/in/adivee',
+    href: 'https://www.linkedin.com/in/adivee',
+    external: true,
+  },
+];
+
+export default function Contact({ user, theme = 'dark' }) {
   const [formData, setFormData] = useState({ name: '', email: '', subject: '', message: '' });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
@@ -9,10 +37,10 @@ export default function Contact({ user }) {
 
   useEffect(() => {
     if (user) {
-      setFormData(prev => ({
+      setFormData((prev) => ({
         ...prev,
         name: user.name || prev.name,
-        email: user.email || prev.email
+        email: user.email || prev.email,
       }));
     }
   }, [user]);
@@ -27,7 +55,7 @@ export default function Contact({ user }) {
       const res = await fetch(`${API_BASE}/contact`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(formData)
+        body: JSON.stringify(formData),
       });
 
       const data = await parseJsonSafe(res);
@@ -38,7 +66,7 @@ export default function Contact({ user }) {
         name: user?.name || '',
         email: user?.email || '',
         subject: '',
-        message: ''
+        message: '',
       });
     } catch (err) {
       setError(err.message || 'Server error while sending feedback.');
@@ -47,156 +75,180 @@ export default function Contact({ user }) {
     }
   };
 
+  const gradientStyle = {
+    backgroundImage:
+      theme === 'dark'
+        ? 'linear-gradient(95deg, #71f9d8 0%, #50dcbc 55%, #fda4af 100%)'
+        : 'linear-gradient(95deg, #005142 0%, #006b58 58%, #b45364 100%)',
+  };
+
+  const inputClasses =
+    'w-full rounded-2xl bg-black/[0.03] dark:bg-white/[0.04] border border-black/[0.08] dark:border-white/[0.1] px-4 py-2.5 font-ui text-sm text-on-surface dark:text-white placeholder-on-surface-variant/50 dark:placeholder-white/40 focus:border-primary/50 focus:outline-none transition-colors disabled:opacity-50 read-only:opacity-70 read-only:cursor-not-allowed';
+
   return (
-    <div className="w-full max-w-7xl mx-auto px-6 py-16 animate-fade-in-up">
-      <div className="grid grid-cols-1 lg:grid-cols-5 gap-12 lg:gap-16">
+    <div className="w-full max-w-4xl mx-auto flex-1 px-4 sm:px-6 py-4 sm:py-6 flex flex-col justify-center gap-6 animate-fade-in-up">
+      {/* Centered Header */}
+      <header className="flex flex-col items-center text-center">
+        <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-black/[0.04] dark:bg-white/[0.06] border border-black/[0.07] dark:border-white/[0.09] font-ui text-xs font-medium text-on-surface-variant dark:text-white/75 mb-3">
+          <span className="w-1.5 h-1.5 rounded-full bg-primary dark:bg-primary-fixed" aria-hidden="true" />
+          <span>Contact</span>
+        </div>
 
-        {/* Left Side: Contact Information Cards */}
-        <section className="lg:col-span-2 flex flex-col justify-center">
-          <div className="inline-block bg-primary/10 text-primary px-3 py-1.5 rounded-full font-body text-xs font-bold tracking-widest uppercase mb-6 self-start border border-primary/20">
-            ✉️ SECURE CHANNELS
-          </div>
+        <h1 className="font-headline text-3xl sm:text-4xl font-normal tracking-tight text-on-surface dark:text-white leading-[1.15] mb-2">
+          Questions or feedback?{' '}
+          <span className="bg-clip-text text-transparent" style={gradientStyle}>
+            Let&apos;s talk.
+          </span>
+        </h1>
 
-          <h1 className="font-headline text-4xl sm:text-5xl md:text-6xl text-on-surface mb-6 leading-tight">
-            Get In Touch With <br />
-            <span className="text-primary italic">Aditya Verma</span>
-          </h1>
+        <p className="font-body text-sm sm:text-[15px] text-on-surface-variant dark:text-white/70 max-w-xl leading-relaxed">
+          Reach out directly regarding medical sources, TruMeds feedback, or collaboration.
+        </p>
+      </header>
 
-          <p className="font-body text-lg text-on-surface-variant mb-12 leading-relaxed">
-            Have questions about Med-Verify Pro's technology stack, health database integrations, or HIPAA privacy implementations? Submit a message below or contact us directly.
-          </p>
+      {/* Open Channel Directory + Frosted Form */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-center">
+        {/* Left: Clean Hairline Channel List (zero emoji boxes) */}
+        <section className="lg:col-span-5 flex flex-col divide-y divide-black/[0.06] dark:divide-white/[0.08]">
+          {CHANNELS.map((ch) => (
+            <a
+              key={ch.label}
+              href={ch.href}
+              target={ch.external ? '_blank' : undefined}
+              rel={ch.external ? 'noopener noreferrer' : undefined}
+              className="group py-3 first:pt-1 flex items-center justify-between gap-3 transition-colors"
+            >
+              <div className="min-w-0">
+                <div className="font-ui text-[11px] font-semibold uppercase tracking-[0.06em] text-on-surface-variant/60 dark:text-white/45 mb-0.5">
+                  {ch.label}
+                </div>
+                <div className="font-ui text-sm font-medium text-on-surface dark:text-white group-hover:text-primary dark:group-hover:text-primary-fixed truncate transition-colors">
+                  {ch.value}
+                </div>
+              </div>
+              <span className="text-on-surface-variant/50 dark:text-white/40 group-hover:text-primary dark:group-hover:text-primary-fixed transition-colors shrink-0">
+                <ExternalArrowIcon className="w-4 h-4" />
+              </span>
+            </a>
+          ))}
 
-          <div className="flex flex-col gap-3">
-            <div className="flex items-center gap-5 p-4 rounded-2xl bg-surface-container-lowest border border-outline-variant/40 hover:border-primary/30 transition-colors group">
-              <div className="w-12 h-12 rounded-full bg-surface-variant text-on-surface-variant flex items-center justify-center text-xl group-hover:bg-primary group-hover:text-on-primary transition-colors">📬</div>
-              <div>
-                <h3 className="font-body text-xs font-bold uppercase tracking-wider text-on-surface-variant mb-1">Email Address</h3>
-                <a href="mailto:adive00001@gmail.com" className="font-headline text-xl text-on-surface hover:text-primary transition-colors">adive00001@gmail.com</a>
+          <div className="py-3 flex items-center justify-between gap-3">
+            <div>
+              <div className="font-ui text-[11px] font-semibold uppercase tracking-[0.06em] text-on-surface-variant/60 dark:text-white/45 mb-0.5">
+                Location
+              </div>
+              <div className="font-ui text-sm font-medium text-on-surface dark:text-white">
+                New Delhi, India
               </div>
             </div>
-
-            <div className="flex items-center gap-5 p-4 rounded-2xl bg-surface-container-lowest border border-outline-variant/40 hover:border-primary/30 transition-colors group">
-              <div className="w-12 h-12 rounded-full bg-surface-variant text-on-surface-variant flex items-center justify-center text-xl group-hover:bg-primary group-hover:text-on-primary transition-colors">💻</div>
-              <div>
-                <h3 className="font-body text-xs font-bold uppercase tracking-wider text-on-surface-variant mb-1">GitHub Profile</h3>
-                <a href="https://github.com/Aditya-0x" target="_blank" rel="noopener noreferrer" className="font-headline text-xl text-on-surface hover:text-primary transition-colors">github.com/Aditya-0x</a>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-5 p-4 rounded-2xl bg-surface-container-lowest border border-outline-variant/40 hover:border-primary/30 transition-colors group">
-              <div className="w-12 h-12 rounded-full bg-surface-variant text-on-surface-variant flex items-center justify-center text-xl group-hover:bg-primary group-hover:text-on-primary transition-colors">💼</div>
-              <div>
-                <h3 className="font-body text-xs font-bold uppercase tracking-wider text-on-surface-variant mb-1">LinkedIn Profile</h3>
-                <a href="https://www.linkedin.com/in/adivee" target="_blank" rel="noopener noreferrer" className="font-headline text-xl text-on-surface hover:text-primary transition-colors">linkedin.com/in/adivee</a>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-5 p-4 rounded-2xl bg-surface-container-lowest border border-outline-variant/40 hover:border-primary/30 transition-colors group">
-              <div className="w-12 h-12 rounded-full bg-surface-variant text-on-surface-variant flex items-center justify-center text-xl group-hover:bg-primary group-hover:text-on-primary transition-colors">📍</div>
-              <div>
-                <h3 className="font-body text-xs font-bold uppercase tracking-wider text-on-surface-variant mb-1">Location</h3>
-                <p className="font-headline text-xl text-on-surface">New Delhi, India</p>
-              </div>
-            </div>
+            <span className="text-on-surface-variant/50 dark:text-white/40 shrink-0">
+              <PinIcon className="w-4 h-4" />
+            </span>
           </div>
         </section>
 
-        {/* Right Side: Interactive Form Card */}
-        <section className="lg:col-span-3">
-          <div className="bg-surface-container-low border border-outline-variant/60 rounded-3xl p-8 lg:p-12 shadow-soft relative overflow-hidden">
-            <div className="absolute top-0 right-0 w-64 h-64 bg-gradient-to-bl from-primary/10 to-transparent rounded-bl-full pointer-events-none"></div>
+        {/* Right: Clean Frosted Contact Form */}
+        <GlassCard as="section" className="lg:col-span-7 p-5 sm:p-6">
+          <h2 className="font-ui text-base font-semibold tracking-[-0.02em] text-on-surface dark:text-white mb-4">
+            Send a Message
+          </h2>
 
-            <h2 className="font-headline text-3xl text-on-surface mb-8">Secure Contact Portal</h2>
+          {success && (
+            <div className="rounded-2xl p-4 mb-5 flex items-start gap-2.5 bg-emerald-500/12 border border-emerald-500/25 text-emerald-800 dark:text-primary-fixed">
+              <CheckCircleIcon className="w-4 h-4 mt-0.5 shrink-0" />
+              <p className="font-body text-xs sm:text-sm font-medium">
+                Message received. Aditya Verma will reply to your email shortly.
+              </p>
+            </div>
+          )}
 
-            {success && (
-              <div className="bg-tertiary-container text-on-tertiary-container p-5 rounded-xl mb-8 flex items-start gap-3 border border-tertiary/20">
-                <span className="material-symbols-outlined mt-0.5">mark_email_read</span>
-                <p className="font-body text-sm font-semibold">Message dispatched successfully! Aditya Verma will reply to your inbox shortly.</p>
-              </div>
-            )}
+          {error && (
+            <div className="rounded-2xl p-4 mb-5 flex items-start gap-2.5 bg-rose-500/12 border border-rose-500/25 text-rose-800 dark:text-rose-200">
+              <ShieldAlertIcon className="w-4 h-4 mt-0.5 shrink-0" />
+              <p className="font-body text-xs sm:text-sm font-medium">{error}</p>
+            </div>
+          )}
 
-            {error && (
-              <div className="bg-error-container text-on-error-container p-5 rounded-xl mb-8 flex items-start gap-3 border border-error/20">
-                <span className="material-symbols-outlined mt-0.5">error</span>
-                <p className="font-body text-sm font-semibold">{error}</p>
-              </div>
-            )}
-
-            <form onSubmit={handleSubmit} className="flex flex-col gap-6 relative z-10">
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                <div className="flex flex-col gap-2">
-                  <label className="font-body text-sm font-bold text-on-surface">Your Name</label>
-                  <input
-                    type="text"
-                    placeholder="Dr. Rajesh Kumar"
-                    className="w-full bg-surface-container-lowest border border-outline-variant rounded-xl px-4 py-3.5 font-body text-on-surface focus:border-primary focus:ring-1 focus:ring-primary outline-none transition disabled:opacity-50 read-only:bg-surface-variant/50 read-only:text-on-surface-variant read-only:cursor-not-allowed read-only:focus:ring-0 read-only:focus:border-outline-variant"
-                    value={formData.name}
-                    onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                    required
-                    disabled={loading}
-                    readOnly={!!user}
-                  />
-                </div>
-
-                <div className="flex flex-col gap-2">
-                  <label className="font-body text-sm font-bold text-on-surface">Email Address</label>
-                  <input
-                    type="email"
-                    placeholder="rajesh@clinical.org"
-                    className="w-full bg-surface-container-lowest border border-outline-variant rounded-xl px-4 py-3.5 font-body text-on-surface focus:border-primary focus:ring-1 focus:ring-primary outline-none transition disabled:opacity-50 read-only:bg-surface-variant/50 read-only:text-on-surface-variant read-only:cursor-not-allowed read-only:focus:ring-0 read-only:focus:border-outline-variant"
-                    value={formData.email}
-                    onChange={(e) => setFormData({ ...formData, email: e.target.value })}
-                    required
-                    disabled={loading}
-                    readOnly={!!user}
-                  />
-                </div>
-              </div>
-
-              <div className="flex flex-col gap-2">
-                <label className="font-body text-sm font-bold text-on-surface">Subject</label>
+          <form onSubmit={handleSubmit} autoComplete="off" className="flex flex-col gap-3.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="flex flex-col gap-1.5">
+                <label htmlFor="contact-name" className="font-ui text-xs font-medium text-on-surface-variant dark:text-white/70">
+                  Name
+                </label>
                 <input
+                  id="contact-name"
                   type="text"
-                  placeholder="FHIR Bundling Interoperability Query"
-                  className="w-full bg-surface-container-lowest border border-outline-variant rounded-xl px-4 py-3.5 font-body text-on-surface focus:border-primary focus:ring-1 focus:ring-primary outline-none transition disabled:opacity-50"
-                  value={formData.subject}
-                  onChange={(e) => setFormData({ ...formData, subject: e.target.value })}
+                  placeholder="Your name"
+                  className={inputClasses}
+                  value={formData.name}
+                  onChange={(e) => setFormData({ ...formData, name: e.target.value })}
                   required
                   disabled={loading}
+                  readOnly={!!user}
                 />
               </div>
 
-              <div className="flex flex-col gap-2">
-                <label className="font-body text-sm font-bold text-on-surface">Message Body</label>
+              <div className="flex flex-col gap-1.5">
+                <label htmlFor="contact-email" className="font-ui text-xs font-medium text-on-surface-variant dark:text-white/70">
+                  Email
+                </label>
+                <input
+                  id="contact-email"
+                  type="email"
+                  placeholder="you@example.com"
+                  className={inputClasses}
+                  value={formData.email}
+                  onChange={(e) => setFormData({ ...formData, email: e.target.value })}
+                  required
+                  disabled={loading}
+                  readOnly={!!user}
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor="contact-subject" className="font-ui text-xs font-medium text-on-surface-variant dark:text-white/70">
+                Subject
+              </label>
+              <input
+                id="contact-subject"
+                type="text"
+                placeholder="How can we help?"
+                className={inputClasses}
+                value={formData.subject}
+                onChange={(e) => setFormData({ ...formData, subject: e.target.value })}
+                required
+                disabled={loading}
+              />
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor="contact-message" className="font-ui text-xs font-medium text-on-surface-variant dark:text-white/70">
+                Message
+              </label>
                 <textarea
-                  placeholder="Write your diagnostic or engineering message here..."
-                  className="w-full h-40 bg-surface-container-lowest border border-outline-variant rounded-xl px-4 py-3.5 font-body text-on-surface focus:border-primary focus:ring-1 focus:ring-primary outline-none transition resize-none disabled:opacity-50"
+                  id="contact-message"
+                  placeholder="Write your question or feedback..."
+                  className={`${inputClasses} h-24 resize-none`}
                   value={formData.message}
                   onChange={(e) => setFormData({ ...formData, message: e.target.value })}
                   required
                   disabled={loading}
                 />
-              </div>
+            </div>
 
+            <div className="pt-1 flex justify-end">
               <button
+                id="contact-submit-btn"
                 type="submit"
-                className="w-full bg-primary text-on-primary py-4 rounded-xl font-body font-bold text-lg hover:bg-on-primary-fixed-variant transition-colors shadow-soft mt-2 flex items-center justify-center gap-2 disabled:opacity-70"
                 disabled={loading}
+                className="px-6 py-2.5 rounded-full bg-primary text-on-primary font-ui text-xs sm:text-sm font-semibold hover:opacity-90 transition-opacity shadow-xs disabled:opacity-60 cursor-pointer"
               >
-                {loading ? (
-                  <>
-                    <span className="material-symbols-outlined animate-spin">sync</span>
-                    Dispatching Message...
-                  </>
-                ) : (
-                  <>
-                    Send Secure Message <span className="material-symbols-outlined">send</span>
-                  </>
-                )}
+                {loading ? 'Sending...' : 'Send Message'}
               </button>
-            </form>
-          </div>
-        </section>
+            </div>
+          </form>
+        </GlassCard>
       </div>
     </div>
   );

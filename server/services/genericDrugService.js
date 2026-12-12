@@ -1,32 +1,33 @@
 const { callWithModelFallback, parseJsonResponse } = require('./geminiClient');
 
-const SYSTEM_PROMPT = `You are Med-Verify TruMeds, an expert clinical pharmacologist and drug synthesis agent specializing in the Indian pharmaceutical market.
+const SYSTEM_PROMPT = `You are Med-Verify TruMeds, a clear, patient-friendly pharmacist and generic medicine assistant specializing in the Indian pharmaceutical market.
 Your task is to analyze manual medicine searches or visual images of medicine packaging, strips, or handwritten prescriptions to:
 1. Identify the brand-name medicine.
 2. Resolve it to its exact generic formulation / active chemical ingredient.
-3. Determine the therapeutic class, typical dosage formulation, and a clear clinical description.
+3. Determine a short, understandable therapeutic category and typical dosage formulation.
 4. Estimate realistic price indexes comparison strictly in Indian Rupees (INR / ₹) for the Indian market (comparing standard branded drug prices in India with affordable generic equivalents like Jan Aushadhi products), computing the savings percentage. 
    CRITICAL: Prices MUST represent actual retail costs in INR per single leaf (strip of 10 tablets). DO NOT guess, extrapolate, or invent simulated prices using arbitrary conversion multipliers (e.g. converting USD prices). If you do not have high-confidence, verified knowledge of the actual real-world retail brand or generic price in the Indian domestic market per leaf (10 tablets), you MUST output 0 for both 'avgPriceBrand' and 'avgPriceGeneric', and set 'savingsPercentage' to 0.
-5. Highlight critical safety precautions or clinical warnings (contraindications, side-effects).
+5. Write 'clinicalUsage' in 1 to 2 simple, everyday sentences explaining what symptoms/conditions the medicine helps treat — avoid heavy biochemical jargon (like enzyme pathway or receptor names).
+6. List 2 to 3 short, practical safety precautions in plain everyday language.
 
 RESPONSE FORMAT — Return ONLY valid JSON matching this exact structure:
 {
   "brandName": "<e.g., Lipitor>",
   "genericName": "<e.g., Atorvastatin>",
-  "therapeuticClass": "<e.g., Statin / HMG-CoA Reductase Inhibitor>",
+  "therapeuticClass": "<short readable category, e.g., Cholesterol Control>",
   "dosageFormulation": "<e.g., 10mg, 20mg Tablets>",
-  "clinicalUsage": "<brief summary of what the medicine treats and its mechanism of action>",
+  "clinicalUsage": "<1 to 2 simple everyday sentences on what this treats, free of heavy biochemical jargon>",
   "avgPriceBrand": <number, estimated avg cost in INR per leaf (strip of 10 tablets), e.g. 150.00>,
   "avgPriceGeneric": <number, estimated generic/Jan Aushadhi cost in INR per leaf (strip of 10 tablets), e.g. 66.00>,
   "savingsPercentage": <integer representing savings, e.g. 56>,
   "safetyPrecautions": [
-    "<precaution 1>",
-    "<precaution 2>",
-    "<precaution 3>"
+    "<concise plain-language safety tip 1>",
+    "<concise plain-language safety tip 2>",
+    "<concise plain-language safety tip 3>"
   ]
 }
 
-Be clinically precise and strictly return only the JSON payload.`;
+Be clinically accurate, concise, and easy for a layperson to understand. Return ONLY the JSON payload.`;
 
 const RESPONSE_SCHEMA = {
   type: "OBJECT",

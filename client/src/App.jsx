@@ -1,10 +1,9 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Routes, Route, Link, useNavigate, useLocation } from 'react-router-dom';
-import Header from './components/Header';
+import Sidebar from './components/Sidebar';
 import ClaimInput from './components/ClaimInput';
-import ImageUpload from './components/ImageUpload';
 import ResultCard from './components/ResultCard';
-import LoadingSpinner from './components/LoadingSpinner';
+import { DockedPromptShell, InlineThinkingLine, UserPromptBubble } from './components/ConversationTurn';
 import LoginModal from './components/LoginModal';
 import Dashboard from './components/Dashboard';
 import GenericFinder from './components/GenericFinder';
@@ -12,6 +11,13 @@ import Contact from './components/Contact';
 import About from './components/About';
 import Footer from './components/Footer';
 import { API_BASE, parseJsonSafe } from './utils/api';
+
+const SAMPLE_EXPLORE_CLAIMS = [
+  'Regular aerobic exercise helps reduce blood pressure',
+  'Metformin is a first-line treatment for type 2 diabetes',
+  'Vitamin C cures the common cold immediately',
+  'Daily aspirin therapy has bleeding risks alongside cardiovascular benefit',
+];
 
 export default function App() {
   const [theme, setTheme] = useState(() => {
@@ -28,43 +34,43 @@ export default function App() {
   }, [theme]);
 
   const toggleTheme = () => {
-    setTheme(prev => prev === 'dark' ? 'light' : 'dark');
+    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
   };
 
-  const [activeTab, setActiveTab] = useState('text'); // 'text' | 'image'
-  const [isLoading, setIsLoading] = useState(false);
-  const [result, setResult] = useState(null);
-  const [error, setError] = useState(null);
-  const [hasImage, setHasImage] = useState(false);
-  const [submittedClaim, setSubmittedClaim] = useState('');
+  const [turns, setTurns] = useState([]);
+  const [sidebarExpanded, setSidebarExpanded] = useState(false);
+  const [exploreIndex, setExploreIndex] = useState(-1);
+  const [suggestedClaim, setSuggestedClaim] = useState('');
+  const [truMedsStage, setTruMedsStage] = useState('hero');
+  const [truMedsResetKey, setTruMedsResetKey] = useState(0);
 
   const navigate = useNavigate();
   const location = useLocation();
 
-  // Authentication and view states
+  // Authentication and login modal states
   const [user, setUser] = useState(null);
   const [token, setToken] = useState(null);
-  const [isSaved, setIsSaved] = useState(false);
-  const [isSaving, setIsSaving] = useState(false);
   const [isLoginModalOpen, setIsLoginModalOpen] = useState(false);
 
+  const verifyAbortRef = useRef(null);
   const scrollTimerRef = useRef(null);
 
-  const scheduleScrollTop = () => {
+  const isAnyClaimLoading = turns.some((t) => t.isLoading);
+
+  const scheduleScrollToBottom = () => {
     if (scrollTimerRef.current) {
       clearTimeout(scrollTimerRef.current);
     }
     scrollTimerRef.current = setTimeout(() => {
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+      window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'smooth' });
       scrollTimerRef.current = null;
     }, 50);
   };
 
   useEffect(() => {
     return () => {
-      if (scrollTimerRef.current) {
-        clearTimeout(scrollTimerRef.current);
-      }
+      if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
+      if (verifyAbortRef.current) verifyAbortRef.current.abort();
     };
   }, []);
 
@@ -87,8 +93,8 @@ export default function App() {
         isUserLoggedIn = true;
 
         fetch(`${API_BASE}/auth/me`, {
-          headers: { 'Authorization': `Bearer ${savedToken}` },
-          signal: controller.signal
+          headers: { Authorization: `Bearer ${savedToken}` },
+          signal: controller.signal,
         })
           .then(async (res) => {
             const data = await parseJsonSafe(res);
@@ -114,7 +120,7 @@ export default function App() {
               console.error('Failed to sync profile:', err);
             }
           });
-      } catch (e) {
+      } catch {
         localStorage.removeItem('medverify_user');
         localStorage.removeItem('medverify_token');
         setUser(null);
@@ -133,59 +139,41 @@ export default function App() {
     };
   }, []);
 
-  const handleLoginSuccess = async (userData, sessionToken) => {
-    setUser(userData);
-    setToken(sessionToken);
-    localStorage.setItem('medverify_user', JSON.stringify(userData));
-    localStorage.setItem('medverify_token', sessionToken);
-    setIsLoginModalOpen(false);
-
-    if (result && !isSaved) {
-      await autoSaveReport(result, sessionToken);
-    }
-  };
-
-  const handleLogout = () => {
-    if (scrollTimerRef.current) {
-      clearTimeout(scrollTimerRef.current);
-      scrollTimerRef.current = null;
-    }
-    setUser(null);
-    setToken(null);
-    setResult(null);
-    setIsSaved(false);
-    setIsSaving(false);
-    localStorage.removeItem('medverify_user');
-    localStorage.removeItem('medverify_token');
-    navigate('/');
-  };
-
-  const autoSaveReport = async (reportData, sessionToken) => {
-    setIsSaving(true);
+  const autoSaveTurnReport = async (turnId, reportData, sessionToken) => {
+    setTurns((prev) =>
+      prev.map((t) => (t.id === turnId ? { ...t, isSaving: true } : t))
+    );
     try {
       const res = await fetch(`${API_BASE}/history`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${sessionToken}`
+          Authorization: `Bearer ${sessionToken}`,
         },
-        body: JSON.stringify({ report: reportData })
+        body: JSON.stringify({ report: reportData }),
       });
       const data = await parseJsonSafe(res);
       if (!res.ok) {
         throw new Error(data.error || `Failed to save report (${res.status})`);
       }
 
-      setIsSaved(true);
-      if (data.report) {
-        setResult(prev => prev ? {
-          ...prev,
-          id: data.report.id,
-          savedAt: data.report.savedAt
-        } : prev);
-      }
+      setTurns((prev) =>
+        prev.map((t) =>
+          t.id === turnId
+            ? {
+                ...t,
+                isSaved: true,
+                isSaving: false,
+                result: data.report
+                  ? { ...t.result, id: data.report.id, savedAt: data.report.savedAt }
+                  : t.result,
+              }
+            : t
+        )
+      );
+
       if (data.newTotalPoints !== undefined) {
-        setUser(prev => {
+        setUser((prev) => {
           if (!prev) return prev;
           const updatedUser = { ...prev, points: data.newTotalPoints };
           localStorage.setItem('medverify_user', JSON.stringify(updatedUser));
@@ -194,239 +182,386 @@ export default function App() {
       }
     } catch (err) {
       console.error('Failed to auto-save report to history:', err);
-    } finally {
-      setIsSaving(false);
+      setTurns((prev) =>
+        prev.map((t) => (t.id === turnId ? { ...t, isSaving: false } : t))
+      );
     }
   };
 
-  const handleSave = async () => {
-    if (!token || !result || isSaved || isSaving) return;
-    await autoSaveReport(result, token);
-  };
+  const handleLoginSuccess = async (userData, sessionToken) => {
+    setUser(userData);
+    setToken(sessionToken);
+    localStorage.setItem('medverify_user', JSON.stringify(userData));
+    localStorage.setItem('medverify_token', sessionToken);
+    setIsLoginModalOpen(false);
 
-  const handleVerify = async (payload) => {
-    setIsLoading(true);
-    setError(null);
-    setResult(null);
-    setIsSaved(false);
-
-    const isFormData = payload instanceof FormData;
-    setHasImage(isFormData);
-    const extractedClaim = isFormData
-      ? (typeof payload.get('claim') === 'string' ? payload.get('claim').trim() : '')
-      : (typeof payload?.claim === 'string' ? payload.claim.trim() : '');
-    setSubmittedClaim(extractedClaim);
-
-    try {
-      const response = await fetch(`${API_BASE}/verify`, {
-        method: 'POST',
-        body: isFormData ? payload : JSON.stringify(payload),
-        headers: isFormData ? {} : { 'Content-Type': 'application/json' }
-      });
-
-      const data = await parseJsonSafe(response);
-
-      if (!response.ok) {
-        throw new Error(data.error || `Server error: ${response.status}`);
-      }
-
-      setResult(data);
-
-      if (token) {
-        await autoSaveReport(data, token);
-      }
-
-      scheduleScrollTop();
-    } catch (err) {
-      setError(err.message || 'Something went wrong. Please check that the server is running.');
-    } finally {
-      setIsLoading(false);
+    const latestUnsaved = [...turns].reverse().find((t) => t.result && !t.isSaved);
+    if (latestUnsaved) {
+      await autoSaveTurnReport(latestUnsaved.id, latestUnsaved.result, sessionToken);
     }
   };
 
-  const handleReset = () => {
+  const handleLogout = () => {
     if (scrollTimerRef.current) {
       clearTimeout(scrollTimerRef.current);
       scrollTimerRef.current = null;
     }
-    setResult(null);
-    setError(null);
-    setIsSaved(false);
-    setIsSaving(false);
-    setIsLoading(false);
-    setSubmittedClaim('');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    if (verifyAbortRef.current) {
+      verifyAbortRef.current.abort();
+    }
+    setUser(null);
+    setToken(null);
+    setTurns([]);
+    localStorage.removeItem('medverify_user');
+    localStorage.removeItem('medverify_token');
+    navigate('/');
+  };
+
+  const handleStopVerify = () => {
+    if (verifyAbortRef.current) {
+      verifyAbortRef.current.abort();
+    }
+  };
+
+  const handleVerifySubmit = async ({ text, file, previewUrl }) => {
+    if (!file && !text) return;
+
+    if (verifyAbortRef.current) {
+      verifyAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    verifyAbortRef.current = controller;
+
+    const turnId = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    setSuggestedClaim('');
+    setTurns((prev) => [
+      ...prev,
+      {
+        id: turnId,
+        query: text,
+        hasImage: Boolean(file),
+        imagePreview: previewUrl || null,
+        isLoading: true,
+        error: null,
+        result: null,
+        isSaved: false,
+        isSaving: false,
+      },
+    ]);
+
+    scheduleScrollToBottom();
+
+    const isFileUpload = Boolean(file);
+    let bodyPayload;
+    let headers = {};
+
+    if (isFileUpload) {
+      const formData = new FormData();
+      formData.append('image', file);
+      if (text) formData.append('claim', text);
+      bodyPayload = formData;
+    } else {
+      bodyPayload = JSON.stringify({ claim: text });
+      headers = { 'Content-Type': 'application/json' };
+    }
+
+    try {
+      const response = await fetch(`${API_BASE}/verify`, {
+        method: 'POST',
+        body: bodyPayload,
+        headers,
+        signal: controller.signal,
+      });
+
+      const data = await parseJsonSafe(response);
+      if (!response.ok) {
+        throw new Error(data.error || `Server error: ${response.status}`);
+      }
+
+      setTurns((prev) =>
+        prev.map((t) => (t.id === turnId ? { ...t, isLoading: false, result: data } : t))
+      );
+
+      if (token) {
+        await autoSaveTurnReport(turnId, data, token);
+      }
+    } catch (err) {
+      const msg =
+        err.name === 'AbortError'
+          ? 'Verification stopped.'
+          : err.message || 'Something went wrong. Please check that the server is running.';
+      setTurns((prev) =>
+        prev.map((t) => (t.id === turnId ? { ...t, isLoading: false, error: msg } : t))
+      );
+    }
+  };
+
+  const handleEditPrompt = (promptText) => {
+    setSuggestedClaim('');
+    requestAnimationFrame(() => setSuggestedClaim(promptText));
   };
 
   const handleSelectReport = (report) => {
-    setResult(report);
-    setIsSaved(true);
+    setTurns([
+      {
+        id: report.id || `${Date.now()}`,
+        query: report.claim,
+        hasImage: Boolean(report.ocrExtracted),
+        imagePreview: null,
+        isLoading: false,
+        error: null,
+        result: report,
+        isSaved: true,
+        isSaving: false,
+      },
+    ]);
     navigate('/');
-    scheduleScrollTop();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleNavigateToVerify = () => {
-    setResult(null);
-    setIsSaved(false);
+    if (verifyAbortRef.current) {
+      verifyAbortRef.current.abort();
+    }
+    setTurns([]);
+    setSuggestedClaim('');
     navigate('/');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  const handleExploreSample = () => {
+    const nextIdx = (exploreIndex + 1) % SAMPLE_EXPLORE_CLAIMS.length;
+    setExploreIndex(nextIdx);
+    setSuggestedClaim(SAMPLE_EXPLORE_CLAIMS[nextIdx]);
+  };
+
+  const isClaimsRoute = location.pathname === '/';
+  const isTruMedsRoute = location.pathname === '/trumeds';
+  const isClaimsHero = isClaimsRoute && turns.length === 0;
+  const isClaimsThread = isClaimsRoute && turns.length > 0;
+  const isTruMedsHero = isTruMedsRoute && truMedsStage === 'hero';
+  const isTruMedsThread = isTruMedsRoute && truMedsStage === 'thread';
+  const isLandingHero = isClaimsHero || isTruMedsHero;
+  const isInfoPage = location.pathname === '/about' || location.pathname === '/contact';
+  const hasDockedBar = isClaimsThread || isTruMedsThread;
+
   return (
-    <div className="font-body bg-background text-on-background min-h-screen flex flex-col antialiased selection:bg-primary-container selection:text-on-primary-container relative overflow-x-hidden">
-      {/* Main app content with elevated z-index */}
-      <div className="relative z-10 flex flex-col flex-grow">
-        <Header
-          user={user}
-          onLogout={handleLogout}
-          showHero={location.pathname === '/' && !result && !isLoading}
-          theme={theme}
-          onToggleTheme={toggleTheme}
-          onSignInClick={() => setIsLoginModalOpen(true)}
+    <div
+      className="font-body bg-background text-on-background min-h-screen flex flex-col antialiased selection:bg-primary-container selection:text-on-primary-container relative overflow-x-hidden"
+    >
+      {/* Atmospheric radial backdrop on idle heroes and info pages */}
+      {(isLandingHero || isInfoPage) && (
+        <div
+          aria-hidden="true"
+          className="fixed inset-0 pointer-events-none z-0 transition-opacity duration-500"
+          style={{
+            background:
+              theme === 'dark'
+                ? 'radial-gradient(ellipse 75% 65% at 50% 45%, rgba(0, 107, 88, 0.26) 0%, rgba(16, 30, 26, 0.35) 52%, transparent 100%)'
+                : 'radial-gradient(ellipse 75% 65% at 50% 45%, rgba(80, 220, 188, 0.18) 0%, rgba(237, 220, 211, 0.24) 55%, transparent 100%)',
+          }}
         />
+      )}
 
-        <main className="flex-grow pt-20 flex flex-col items-center">
+      <Sidebar
+        user={user}
+        token={token}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        onSignInClick={() => setIsLoginModalOpen(true)}
+        onLogout={handleLogout}
+        onNewCheck={handleNavigateToVerify}
+        onNewTruMeds={() => setTruMedsResetKey((k) => k + 1)}
+        onSelectReport={handleSelectReport}
+        isExpanded={sidebarExpanded}
+        onToggleExpand={() => setSidebarExpanded((prev) => !prev)}
+      />
+
+      {/* Main content shell shifted cleanly by desktop sidebar width */}
+      <div
+        className={`relative z-10 flex flex-col flex-grow transition-[padding] duration-300 ease-out ${
+          sidebarExpanded ? 'md:pl-64' : 'md:pl-[68px]'
+        }`}
+      >
+        <main
+          className={`flex-grow flex flex-col items-center ${
+            isLandingHero || hasDockedBar || isInfoPage ? 'pt-16 md:pt-0' : 'pt-20 md:pt-14'
+          }`}
+        >
           <Routes>
-            <Route path="/history" element={
-              token ? (
-                <Dashboard
-                  userToken={token}
-                  onSelectReport={handleSelectReport}
-                  onNavigateToVerify={handleNavigateToVerify}
+            <Route
+              path="/history"
+              element={
+                token ? (
+                  <Dashboard
+                    userToken={token}
+                    onSelectReport={handleSelectReport}
+                    onNavigateToVerify={handleNavigateToVerify}
+                  />
+                ) : (
+                  <div className="flex-1 flex flex-col items-center justify-center font-body text-xl min-h-[50vh] gap-4 px-6 text-center">
+                    <span className="material-symbols-outlined text-6xl text-primary">lock</span>
+                    <p>Please sign in to view your archive.</p>
+                    <button
+                      type="button"
+                      onClick={() => setIsLoginModalOpen(true)}
+                      className="bg-primary-container text-white px-6 py-2.5 rounded-full font-body text-sm font-semibold hover:bg-primary-container/90 transition-colors"
+                    >
+                      Sign In
+                    </button>
+                  </div>
+                )
+              }
+            />
+
+            <Route
+              path="/trumeds"
+              element={
+                <GenericFinder
+                  theme={theme}
+                  sidebarExpanded={sidebarExpanded}
+                  resetSignal={truMedsResetKey}
+                  onStageChange={setTruMedsStage}
                 />
-              ) : (
-                <div className="flex-1 flex flex-col items-center justify-center font-body text-xl min-h-[50vh] gap-4 px-6 text-center">
-                  <span className="material-symbols-outlined text-6xl text-primary">lock</span>
-                  <p>Please sign in to view your archive.</p>
-                  <button
-                    type="button"
-                    onClick={() => setIsLoginModalOpen(true)}
-                    className="bg-primary-container text-white px-6 py-2.5 rounded-full font-body text-sm font-semibold hover:bg-primary-container/90 transition-colors"
-                  >
-                    Sign In
-                  </button>
-                </div>
-              )
-            } />
+              }
+            />
+            <Route path="/about" element={<About theme={theme} />} />
+            <Route path="/contact" element={<Contact user={user} theme={theme} />} />
 
-            <Route path="/trumeds" element={<GenericFinder theme={theme} />} />
-            <Route path="/about" element={<About />} />
-            <Route path="/contact" element={<Contact user={user} />} />
-
-            <Route path="/" element={
-              <>
-                {/* Landing / Hero view (hidden when verifying or showing results) */}
-                {!result && !isLoading && (
-                  <section className="relative w-full min-h-[90vh] flex flex-col items-center justify-center px-6 overflow-hidden">
-                    {/* Atmospheric background elements */}
-                    <div className="absolute inset-0 pointer-events-none overflow-hidden">
-                      <div className="absolute top-1/4 left-1/4 w-96 h-96 bg-primary-container/20 rounded-full blur-3xl mix-blend-multiply opacity-50"></div>
-                      <div className="absolute bottom-1/4 right-1/4 w-[30rem] h-[30rem] bg-secondary-container/30 rounded-full blur-3xl mix-blend-multiply opacity-50"></div>
-                    </div>
-
-                    <div className="relative z-10 max-w-4xl mx-auto text-center animate-fade-in-up">
-                      <h1 className="font-headline text-4xl sm:text-6xl md:text-8xl font-normal leading-[1.1] tracking-tight mb-6 drop-shadow-sm animate-fade-in-up text-on-surface text-center">
-                        <span className="text-gradient-primary inline-block" style={{ backgroundSize: '200% auto', animation: 'shimmer 4s linear infinite' }}>Truth in Medicine,</span><br />
-                        <span className="italic text-primary inline-block mt-2" style={{ textShadow: '0 0 20px rgba(0, 107, 88, 0.25)' }}>Beautifully Verified.</span>
+            <Route
+              path="/"
+              element={
+                turns.length === 0 ? (
+                  <section className="relative w-full flex-1 flex items-center justify-center px-4 sm:px-8 py-10 overflow-hidden">
+                    <div className="relative z-10 w-full max-w-2xl mx-auto flex flex-col items-center text-center animate-fade-in-up md:-mt-8">
+                      <h1
+                        className="font-headline text-3xl sm:text-4xl md:text-[2.75rem] font-normal tracking-tight mb-2 bg-clip-text text-transparent"
+                        style={{
+                          backgroundImage:
+                            theme === 'dark'
+                              ? 'linear-gradient(95deg, #71f9d8 0%, #50dcbc 52%, #fda4af 100%)'
+                              : 'linear-gradient(95deg, #005142 0%, #006b58 55%, #b45364 100%)',
+                        }}
+                      >
+                        MedVerify is ready
                       </h1>
-                      <p className="font-body text-lg md:text-2xl text-on-surface-variant mb-16 max-w-2xl mx-auto font-light leading-relaxed">
-                        Cut through the noise. Paste any medical claim below to instantly check its validity against the world's most authoritative healthcare databases.
+                      <p className="font-body text-sm sm:text-base text-on-surface-variant mb-3.5 max-w-xl">
+                        Verify health claims or prescriptions against trusted clinical evidence.
                       </p>
 
-                      {/* Verification Input Container */}
-                      <div className="w-full max-w-4xl mx-auto relative group">
-                        <div className="relative bg-surface-container-lowest rounded-3xl flex flex-col border border-outline/10 p-4 md:p-6 transform transition-transform shadow-sm hover:shadow-md">
+                      <button
+                        type="button"
+                        id="explore-example-btn"
+                        onClick={handleExploreSample}
+                        className="mb-3.5 px-5 py-1.5 rounded-full bg-surface-container-high/80 hover:bg-surface-container-highest border border-outline-variant/35 font-body text-xs font-medium text-on-surface transition-colors cursor-pointer"
+                      >
+                        Explore
+                      </button>
 
-                          {/* Tabs */}
-                          <div className="flex gap-6 px-2 md:px-4 py-2 border-b border-outline-variant/30 mb-4">
-                            <button
-                              type="button"
-                              onClick={() => setActiveTab('text')}
-                              className={`px-4 py-1 font-body text-sm rounded-full transition-colors ${activeTab === 'text' ? 'bg-primary/10 text-primary font-bold' : 'text-on-surface-variant hover:bg-surface-variant/50'}`}
-                            >
-                              Type a Claim
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setActiveTab('image')}
-                              className={`px-4 py-1 font-body text-sm rounded-full transition-colors ${activeTab === 'image' ? 'bg-primary/10 text-primary font-bold' : 'text-on-surface-variant hover:bg-surface-variant/50'}`}
-                            >
-                              Upload Screenshot
-                            </button>
-                          </div>
+                      <ClaimInput
+                        onSubmitPayload={handleVerifySubmit}
+                        isLoading={isAnyClaimLoading}
+                        suggestedClaim={suggestedClaim}
+                      />
 
-                          {/* Input forms */}
-                          {activeTab === 'text' ? (
-                            <ClaimInput onVerify={handleVerify} isLoading={isLoading} />
-                          ) : (
-                            <ImageUpload onVerify={handleVerify} isLoading={isLoading} />
-                          )}
-                        </div>
+                      <div className="mt-4 flex items-center justify-center gap-2" role="group" aria-label="Workspace mode">
+                        <span className="px-4 py-1.5 rounded-full bg-surface-container-high border border-outline-variant/35 font-body text-xs font-semibold text-on-surface">
+                          Claims
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => navigate('/trumeds')}
+                          className="px-4 py-1.5 rounded-full font-body text-xs font-medium text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high/60 transition-colors cursor-pointer"
+                        >
+                          TruMeds
+                        </button>
                       </div>
-
-                      {error && (
-                        <div className="mt-6 bg-error-container text-on-error-container px-6 py-4 rounded-xl max-w-2xl mx-auto text-left border border-error/20 flex items-start gap-4">
-                          <span className="material-symbols-outlined text-error mt-0.5">error</span>
-                          <div>
-                            <p className="font-bold">{error}</p>
-                            {import.meta.env.DEV && (
-                              <p className="text-sm mt-1 opacity-80">💡 Make sure the backend server is running: `node server/index.js`</p>
-                            )}
-                          </div>
-                        </div>
-                      )}
                     </div>
                   </section>
-                )}
+                ) : (
+                  <>
+                    {/* Gemini-Style Thread Canvas */}
+                    <div className="w-full max-w-3xl mx-auto px-4 sm:px-6 pt-4 sm:pt-6 pb-40 flex flex-col gap-8">
+                      {turns.map((turn) => (
+                        <div key={turn.id} className="w-full flex flex-col gap-6">
+                          <UserPromptBubble
+                            text={turn.query}
+                            imagePreview={turn.imagePreview}
+                            fallbackLabel="Uploaded medical screenshot"
+                            onEdit={handleEditPrompt}
+                          />
 
-                {/* Main Content Areas */}
-                {(result || isLoading) && (
-                  <div className="w-full max-w-6xl mx-auto px-6 py-8 flex flex-col items-center min-h-[50vh]">
-                    {/* Result View */}
-                    {result && (
-                      <div className="w-full animate-fade-in-up">
-                        <ResultCard
-                          result={result}
-                          onReset={handleReset}
-                          onSave={handleSave}
-                          isSaved={isSaved}
-                          isSaving={isSaving}
-                          isAuthenticated={!!token}
-                          onSignInRequired={() => setIsLoginModalOpen(true)}
-                        />
-                      </div>
-                    )}
+                          {turn.isLoading && (
+                            <InlineThinkingLine mode="claim" hasImage={turn.hasImage} />
+                          )}
 
-                    {/* Loading View */}
-                    {isLoading && (
-                      <div className="w-full py-2 sm:py-4">
-                        <LoadingSpinner hasImage={hasImage} claimText={submittedClaim} />
-                      </div>
-                    )}
-                  </div>
-                )}
-              </>
-            } />
+                          {!turn.isLoading && turn.error && (
+                            <p className="font-ui text-sm text-rose-600 dark:text-rose-300 py-1">
+                              {turn.error}
+                            </p>
+                          )}
 
-            <Route path="*" element={
-              <div className="w-full max-w-2xl mx-auto px-6 py-24 text-center flex flex-col items-center justify-center min-h-[60vh] animate-fade-in-up">
-                <span className="material-symbols-outlined text-6xl text-primary mb-4">explore_off</span>
-                <h1 className="font-headline text-4xl text-on-surface mb-3">Page Not Found</h1>
-                <p className="font-body text-on-surface-variant mb-8 max-w-md">
-                  The clinical resource or route you requested does not exist.
-                </p>
-                <Link
-                  to="/"
-                  className="bg-primary-container text-white px-8 py-3 rounded-full font-body font-semibold hover:bg-primary-container/90 transition-colors"
-                >
-                  Return to Claim Verification
-                </Link>
-              </div>
-            } />
+                          {!turn.isLoading && turn.result && (
+                            <ResultCard
+                              result={turn.result}
+                              isAuthenticated={Boolean(token)}
+                              isSaved={turn.isSaved}
+                              isSaving={turn.isSaving}
+                              onSave={() => {
+                                if (token && turn.result && !turn.isSaved && !turn.isSaving) {
+                                  autoSaveTurnReport(turn.id, turn.result, token);
+                                }
+                              }}
+                              onSignInRequired={() => setIsLoginModalOpen(true)}
+                            />
+                          )}
+                        </div>
+                      ))}
+                    </div>
+
+                    {/* Persistent Bottom Docked Ask MedVerify Bar */}
+                    <DockedPromptShell
+                      sidebarExpanded={sidebarExpanded}
+                      disclaimer="MedVerify verifies public clinical sources · Educational guidance only."
+                    >
+                      <ClaimInput
+                        docked
+                        onSubmitPayload={handleVerifySubmit}
+                        onStop={handleStopVerify}
+                        isLoading={isAnyClaimLoading}
+                        suggestedClaim={suggestedClaim}
+                        placeholder="Ask another health claim or upload a screenshot..."
+                        ctaLabel="Verify"
+                      />
+                    </DockedPromptShell>
+                  </>
+                )
+              }
+            />
+
+            <Route
+              path="*"
+              element={
+                <div className="w-full max-w-2xl mx-auto px-6 py-24 text-center flex flex-col items-center justify-center min-h-[60vh] animate-fade-in-up">
+                  <span className="material-symbols-outlined text-6xl text-primary mb-4">explore_off</span>
+                  <h1 className="font-headline text-4xl text-on-surface mb-3">Page Not Found</h1>
+                  <p className="font-body text-on-surface-variant mb-8 max-w-md">
+                    The clinical resource or route you requested does not exist.
+                  </p>
+                  <Link
+                    to="/"
+                    className="bg-primary-container text-white px-8 py-3 rounded-full font-body font-semibold hover:bg-primary-container/90 transition-colors"
+                  >
+                    Return to Claim Verification
+                  </Link>
+                </div>
+              }
+            />
           </Routes>
         </main>
 
-        {!isLoading && <Footer />}
-      </div> {/* End of z-10 container */}
+        {!hasDockedBar && <Footer minimal={isLandingHero || isInfoPage} />}
+      </div>
 
       <LoginModal
         isOpen={isLoginModalOpen}

@@ -1,28 +1,32 @@
 # Med-Verify Pro
 
-Med-Verify Pro is an AI-powered clinical fact-checking and evidence-synthesis platform built to combat medical misinformation. It extracts clinical claims from text or screenshots, scrubs Protected Health Information (PHI) before outbound AI dispatch, cross-references authoritative biomedical databases, and generates structured verdicts with citations using Google Gemini 4 Hydrogen (with Flash-Lite fallbacks).
+Med-Verify Pro is an AI-powered clinical fact-checking and generic medicine discovery platform built to make evidence-backed health answers clear and accessible. It extracts clinical claims from text or screenshots, scrubs Protected Health Information (PHI) before outbound AI dispatch, cross-references authoritative biomedical databases, and generates plain-English verdicts with citations using Google Gemini 4 Hydrogen (with Flash-Lite fallbacks).
 
 ---
 
 ## Key Features
 
-*   **Dual Input Modes (Text & Image):**
-    *   Analyze typed medical claims directly.
-    *   Upload social media screenshots using **Mistral OCR** (`mistral-ocr-latest` with Pixtral & Gemini Vision fallbacks).
+*   **Conversational Claim Verifier & Image OCR (`/`):**
+    *   Unified pill prompt ([`ClaimInput`](client/src/components/ClaimInput.jsx)) supporting typed clinical claims and inline screenshot uploads via **Mistral OCR** (`mistral-ocr-latest` with Pixtral & Gemini Vision fallbacks).
+    *   Multi-turn conversation flow ([`ConversationTurn`](client/src/components/ConversationTurn.jsx)) with inline animated thinking states, request cancellation (`Stop` via `AbortController`), and plain-English verdicts structured across `Overview`, `Takeaways`, and `Sources` tabs ([`ResultCard`](client/src/components/ResultCard.jsx)).
+*   **TruMeds Generic Finder (`/generics`):**
+    *   Maps brand-name drugs or prescription photos to active generic formulations with INR price-hallucination guards inside the same pill/thread experience ([`GenericFinder`](client/src/components/GenericFinder.jsx)).
+    *   Organized into `Overview`, `Savings & Safety`, and `Pharmacies` tabs, backed by nearby pharmacy search (Ola Maps + OpenStreetMap Overpass fallback) and a CSP-safe server-side reverse-geocoding endpoint (`GET /api/generic/location`) powering the bottom-right location pill.
 *   **Parallel Deep-Science Synthesis:** Fact-checks claims concurrently against 5 authoritative databases:
     1.  **WHO Global Health Observatory (GHO):** Global epidemiological indicators.
     2.  **MyHealthfinder (ODPHP/HHS):** Evidence-based clinical guidelines.
     3.  **PubMed (NCBI Entrez):** Peer-reviewed medical literature.
     4.  **ClinicalTrials.gov:** Active and completed clinical trial registries.
     5.  **OpenFDA:** Pharmaceutical recall alerts and enforcement reports.
-*   **TruMeds Generic Finder:** Maps brand-name drugs or prescription photos to generic equivalents with INR price-hallucination guards and nearby pharmacy lookup (Ola Maps + OpenStreetMap Overpass fallback).
-*   **Resilient Backend Architecture:**
-    *   **PostgreSQL + Prisma ORM** for users, verification history, OTPs, and audit schema.
-    *   **Circuit Breakers** around all external API calls (`who`, `healthfinder`, `pubmed`, `clinicaltrials`, `openfda`, `mistral`, `gemini`, `olamaps`, `osm`, `email`).
+*   **Atmospheric Frosted UI:**
+    *   Expandable left navigation rail ([`Sidebar`](client/src/components/Sidebar.jsx), [`SidebarIcons`](client/src/components/SidebarIcons.jsx)) with abstract geometric SVG glyphs, Dark/Light atmospheric radial surfaces ([`GlassPrimitives`](client/src/components/GlassPrimitives.jsx)), `Plus Jakarta Sans` + `Manrope` + `Anybody` typography, and zero-scroll desktop layouts on [`/about`](client/src/components/About.jsx) and [`/contact`](client/src/components/Contact.jsx).
+*   **Resilient Backend Architecture & Privacy:**
+    *   **PostgreSQL + Prisma ORM** for users, verification history, OTPs, and audit logs.
+    *   **Circuit Breakers** around external API calls (`who`, `healthfinder`, `pubmed`, `clinicaltrials`, `openfda`, `mistral`, `gemini`, `olamaps`, `osm`, `email`).
     *   **ZDR PHI Scrubber** masking the 18 HIPAA Safe Harbor identifiers before external dispatch, plus HL7 FHIR R4 ABDM DocumentBundle formatting.
 *   **Authentication & Gamification:**
     *   Email/password, passwordless OTP, and Google OAuth sign-in with JWT Bearer sessions.
-    *   Earn **+15 Points** when saving verified reports to history.
+    *   Earn **+15 Points** when saving verified reports to your archive ([`Dashboard`](client/src/components/Dashboard.jsx)).
 
 ---
 
@@ -30,11 +34,12 @@ Med-Verify Pro is an AI-powered clinical fact-checking and evidence-synthesis pl
 
 | Layer | Technology |
 |-------|------------|
-| **Frontend** | React 18, Vite, Tailwind CSS v4, React Router v7 |
+| **Frontend** | React 18, Vite, Tailwind CSS v4, React Router v7 (`Anybody`, `Manrope`, `Plus Jakarta Sans`) |
 | **Backend** | Node.js 20, Express, Prisma ORM, PostgreSQL 16 |
 | **AI / OCR** | Google Gemini 4 Hydrogen (`gemini-4-hydrogen`, fallbacks `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`), Mistral AI (`mistral-ocr-latest`, `pixtral-12b-2409`) |
+| **Location & Maps** | Ola Maps (`places/v1/nearbysearch` & `reverse-geocode`) + OpenStreetMap Overpass / Nominatim fallbacks |
 | **Infrastructure** | AWS CDK (TypeScript), ECS Fargate (ARM64), RDS PostgreSQL, CloudFront (OAC + `/api/*` proxy), S3, ALB, Secrets Manager |
-| **CI/CD** | GitHub Actions (OIDC, QEMU/Buildx ARM64 builds, ECR, CDK, S3/CloudFront) |
+| **CI/CD** | GitHub Actions (OIDC, Buildx ARM64 builds on `ubuntu-24.04-arm`, ECR, CDK, S3/CloudFront) |
 | **Observability** | CloudWatch Logs (ECS + VPC Flow Logs), Circuit Breaker Health, `/health` dependency checks |
 
 ---
@@ -68,6 +73,22 @@ Med-Verify Pro is an AI-powered clinical fact-checking and evidence-synthesis pl
                     │ WHO, PubMed, FDA, etc.)  │
                     └──────────────────────────┘
 ```
+
+---
+
+## API Endpoints
+
+| Endpoint | Purpose |
+|----------|---------|
+| `GET /health` | Server health, PostgreSQL connectivity, and circuit breaker status |
+| `GET /api` | API metadata and available endpoint map |
+| `POST /api/verify` | Clinical claim / screenshot verification against 5 biomedical sources |
+| `GET /api/verify/health` | Verifier service & circuit breaker health |
+| `POST /api/generic/analyze` | Brand-to-generic analysis + nearby pharmacy lookup |
+| `GET /api/generic/location` | Server-side reverse geocoding (`?lat=&lng=`) returning a compact city/state label |
+| `GET /api/generic/health` | TruMeds service & circuit breaker health |
+| `POST /api/auth/*` | Registration, password login, OTP verification, Google OAuth, and `GET /api/auth/me` |
+| `GET/POST/DELETE /api/history` | Authenticated user report archive and `+15` point attribution |
 
 ---
 
@@ -205,7 +226,7 @@ cd client
 npm run build
 ```
 
-Optional live integration scripts (requiring real API keys or a running local server) live in `server/tests/` (e.g., `node server/tests/test-live-verify.js`, `node server/tests/test-generic-service.js`).
+Optional live integration scripts (requiring real API keys or a running local server) live in `server/tests/` (e.g., `server/tests/test-live-verify.js`, `server/tests/test-generic-service.js`).
 
 ---
 
@@ -213,37 +234,62 @@ Optional live integration scripts (requiring real API keys or a running local se
 
 ```text
 MedTech/
-├── api/                     # Vercel serverless entrypoint
-├── client/                  # React + Vite Frontend
-│   ├── public/              # Static assets & service worker purge script
-│   ├── src/                 # React components & API helpers
-│   ├── Dockerfile           # Multi-stage non-root Nginx (port 8080)
-│   ├── nginx.conf           # SPA routing, /api/ proxy, CSP & cache headers
+├── api/                          # Vercel serverless entrypoint
+├── client/                       # React + Vite Frontend
+│   ├── public/                   # aditya.jpg & service-worker purge script
+│   ├── src/
+│   │   ├── components/
+│   │   │   ├── About.jsx         # Zero-scroll About page & creator profile
+│   │   │   ├── ClaimInput.jsx    # Shared pill prompt + attachment input & Stop button
+│   │   │   ├── Contact.jsx       # Zero-scroll Contact channels & form
+│   │   │   ├── ConversationTurn.jsx # User prompt bubbles, inline thinking wave, docked shell
+│   │   │   ├── Dashboard.jsx     # Saved reports archive & points
+│   │   │   ├── Footer.jsx        # Privacy Policy & Terms links
+│   │   │   ├── GenericFinder.jsx # TruMeds tabbed results & reverse-geocoded location pill
+│   │   │   ├── GlassPrimitives.jsx # Frosted GlassCard, PillActionButton & hairline icons
+│   │   │   ├── LegalModal.jsx    # Privacy Policy & Terms modal
+│   │   │   ├── LoginModal.jsx    # Email/OTP/Google auth modal
+│   │   │   ├── ResultCard.jsx    # Claims Overview / Takeaways / Sources tabbed card
+│   │   │   ├── Sidebar.jsx       # Collapsible left navigation rail
+│   │   │   ├── SidebarIcons.jsx  # Abstract geometric SVG navigation icons
+│   │   │   └── SourceBadge.jsx   # Clean dot-indicator database links
+│   │   ├── utils/api.js          # Base URL & safe JSON fetch parsing
+│   │   ├── App.jsx               # Multi-turn routing & atmospheric canvas
+│   │   ├── index.css             # Light/Dark @theme tokens & keyframes
+│   │   └── main.jsx
+│   ├── Dockerfile                # Multi-stage non-root Nginx (port 8080)
+│   ├── nginx.conf                # SPA routing, /api/ proxy, CSP & cache headers
 │   └── package.json
-├── infrastructure/          # AWS CDK (TypeScript)
-│   ├── bin/app.ts           # CDK app entry
+├── infrastructure/               # AWS CDK (TypeScript)
+│   ├── bin/app.ts                # CDK app entry
 │   ├── lib/med-verify-stack.ts
 │   ├── cdk.json
 │   ├── tsconfig.json
 │   └── package.json
-├── server/                  # Express Backend
-│   ├── config/              # PostgreSQL health & connection helpers
-│   ├── middleware/          # Security headers & CSP nonces
-│   ├── prisma/              # Prisma schema & client singleton
-│   ├── routes/              # auth, verify, history, generic endpoints
-│   ├── services/            # Gemini 4 Hydrogen, Mistral OCR, WHO, PubMed, etc.
-│   ├── tests/               # Offline unit.test.js + live diagnostic scripts
-│   ├── utils/               # Circuit breaker, ZDR PHI scrubber
-│   ├── Dockerfile           # Multi-stage Node 20 production image
+├── server/                       # Express Backend
+│   ├── config/                   # PostgreSQL health & connection helpers
+│   ├── middleware/               # Image upload & security headers
+│   ├── prisma/                   # Prisma schema & client singleton
+│   ├── routes/                   # auth, verify, history, generic (/analyze & /location)
+│   ├── services/                 # Gemini 4 Hydrogen, Mistral OCR, WHO, PubMed, pharmacies
+│   ├── tests/                    # Offline unit.test.js + live diagnostic scripts
+│   ├── utils/                    # Circuit breaker, ZDR PHI scrubber
+│   ├── Dockerfile                # Multi-stage Node 20 production image
 │   └── package.json
-├── .github/workflows/       # GitHub Actions CI/CD (deploy.yml)
-├── docker-compose.yml       # Local PostgreSQL + server + client stack
-├── hosting_guide.md         # Vercel + PostgreSQL deployment guide
-├── start.bat                # Windows Docker startup script
-└── vercel.json              # Vercel build & SPA/API rewrites
+├── .github/workflows/            # GitHub Actions CI/CD (deploy.yml)
+├── DESIGN.md                     # Frosted Atmospheric UI design tokens
+├── TODO.md                       # Architecture & UI milestone checklist
+├── docker-compose.yml            # Local PostgreSQL + server + client stack
+├── hosting_guide.md              # Vercel + PostgreSQL deployment guide
+├── start.bat                     # Windows Docker startup script
+└── vercel.json                   # Vercel build & SPA/API rewrites
 ```
 
 ---
+
+## Author
+
+Built by **Aditya Verma** — AI & ML Engineer ([GitHub](https://github.com/Aditya-0x) · [LinkedIn](https://www.linkedin.com/in/adivee)).
 
 ## Medical Disclaimer
 

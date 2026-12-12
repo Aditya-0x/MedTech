@@ -1,42 +1,62 @@
 import React, { useState } from 'react';
-import { Link } from 'react-router-dom';
 import LegalModal from './LegalModal';
 
-export default function Footer() {
+export default function Footer({ minimal = false }) {
   const [legalDoc, setLegalDoc] = useState(null);
 
-  return (
-    <>
-      <footer className="w-full py-12 px-6 lg:px-12 bg-surface border-t border-outline/10">
-        <div className="max-w-6xl mx-auto flex flex-col md:flex-row justify-between items-center md:items-start gap-8">
-          <div className="flex flex-col items-center md:items-start gap-2">
-            <div className="font-headline text-2xl text-on-surface font-bold text-gradient-primary">MedVerify Systems</div>
-            <div className="font-body text-sm text-on-surface-variant text-center md:text-left">
-              Truth in Medicine, Beautifully Verified.
-            </div>
-          </div>
-
-          <nav className="flex flex-wrap justify-center md:justify-end gap-x-8 gap-y-4">
+  if (minimal) {
+    return (
+      <>
+        <footer className="w-full pb-4 pt-1 px-6 flex flex-col items-center gap-2 text-center relative z-20">
+          <nav className="flex flex-wrap justify-center items-center gap-x-5 gap-y-1 text-[11px] sm:text-xs font-body text-on-surface-variant/65">
             <button
               type="button"
-              className="font-body text-sm text-on-surface hover:text-primary hover:underline transition-all cursor-pointer font-medium bg-transparent border-0 p-0"
+              className="hover:text-primary transition-colors cursor-pointer bg-transparent border-0 p-0"
               onClick={() => setLegalDoc('privacy')}
             >
               Privacy Policy
             </button>
             <button
               type="button"
-              className="font-body text-sm text-on-surface hover:text-primary hover:underline transition-all cursor-pointer font-medium bg-transparent border-0 p-0"
+              className="hover:text-primary transition-colors cursor-pointer bg-transparent border-0 p-0"
               onClick={() => setLegalDoc('terms')}
             >
               Terms of Service
             </button>
-            <Link className="font-body text-sm text-on-surface hover:text-primary hover:underline transition-all cursor-pointer font-medium" to="/about">
-              About
-            </Link>
-            <Link className="font-body text-sm text-on-surface hover:text-primary hover:underline transition-all cursor-pointer font-medium" to="/contact">
-              Contact Support
-            </Link>
+          </nav>
+        </footer>
+        <LegalModal doc={legalDoc} onClose={() => setLegalDoc(null)} />
+      </>
+    );
+  }
+
+  return (
+    <>
+      <footer className="w-full py-5 px-6 md:px-10 bg-background/70 backdrop-blur-sm border-t border-outline-variant/25">
+        <div className="max-w-7xl mx-auto flex flex-col sm:flex-row justify-between items-center gap-4">
+          <div className="flex items-center gap-2.5 text-center sm:text-left">
+            <span className="font-headline text-sm font-bold text-primary tracking-tight">MedVerify</span>
+            <span className="text-outline-variant" aria-hidden="true">·</span>
+            <span className="font-body text-xs text-on-surface-variant/80">
+              Evidence-based clinical verification for educational use
+            </span>
+          </div>
+
+          <nav className="flex flex-wrap justify-center sm:justify-end gap-x-6 gap-y-2">
+            <button
+              type="button"
+              className="font-body text-xs sm:text-sm text-on-surface-variant hover:text-primary transition-colors cursor-pointer bg-transparent border-0 p-0"
+              onClick={() => setLegalDoc('privacy')}
+            >
+              Privacy Policy
+            </button>
+            <button
+              type="button"
+              className="font-body text-xs sm:text-sm text-on-surface-variant hover:text-primary transition-colors cursor-pointer bg-transparent border-0 p-0"
+              onClick={() => setLegalDoc('terms')}
+            >
+              Terms of Service
+            </button>
           </nav>
         </div>
       </footer>

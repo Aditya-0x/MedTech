@@ -420,10 +420,121 @@ async function locatePharmacies(lat, lng, radius = 20000) {
   }
 }
 
+const reverseGeocodeCache = new Map();
+
+function formatCompactLocation(primary, secondary) {
+  const cleanPrimary = typeof primary === 'string' ? primary.trim() : '';
+  const cleanSecondary = typeof secondary === 'string' ? secondary.trim() : '';
+  if (cleanPrimary && cleanSecondary && cleanPrimary.toLowerCase() !== cleanSecondary.toLowerCase()) {
+    return `${cleanPrimary}, ${cleanSecondary}`;
+  }
+  return cleanPrimary || cleanSecondary || null;
+}
+
+/**
+ * Resolves latitude/longitude into a concise human-readable place name (e.g. "Phagwara, Punjab").
+ * Uses Ola Maps reverse geocoding first when configured, falling back to OSM Nominatim.
+ */
+async function reverseGeocodeLocation(lat, lng) {
+  const { userLat, userLng } = parseCoordinates(lat, lng);
+  const cacheKey = `${userLat.toFixed(2)},${userLng.toFixed(2)}`;
+  if (reverseGeocodeCache.has(cacheKey)) {
+    return reverseGeocodeCache.get(cacheKey);
+  }
+
+  let resolvedName = null;
+
+  try {
+    const auth = await getOlaMapsAuth();
+    const requestId = `medverify-revgeo-${Date.now()}`;
+    const config = buildOlaRequestConfig(
+      auth,
+      { latlng: `${userLat},${userLng}` },
+      requestId
+    );
+    const olaRes = await axios.get('https://api.olamaps.io/places/v1/reverse-geocode', {
+      ...config,
+      timeout: 5000
+    });
+
+    const firstResult = olaRes.data?.results?.[0];
+    const components = Array.isArray(firstResult?.address_components)
+      ? firstResult.address_components
+      : [];
+
+    const findComponent = (type) =>
+      components.find((c) => Array.isArray(c.types) && c.types.includes(type))?.long_name;
+
+    const city =
+      findComponent('locality') ||
+      findComponent('sublocality_level_1') ||
+      findComponent('administrative_area_level_2');
+    const state = findComponent('administrative_area_level_1');
+    resolvedName = formatCompactLocation(city, state);
+
+    if (!resolvedName && typeof firstResult?.formatted_address === 'string') {
+      const parts = firstResult.formatted_address
+        .split(',')
+        .map((part) => part.trim())
+        .filter((part) => part && !/^\d{5,6}$/.test(part));
+      if (parts.length >= 2) {
+        resolvedName = formatCompactLocation(parts[Math.max(0, parts.length - 3)], parts[parts.length - 2]);
+      } else {
+        resolvedName = parts[0] || null;
+      }
+    }
+  } catch (olaErr) {
+    console.warn(`⚠️ Ola reverse geocode skipped/failed (${olaErr.message}). Falling back to Nominatim...`);
+  }
+
+  if (!resolvedName) {
+    try {
+      const nomRes = await axios.get('https://nominatim.openstreetmap.org/reverse', {
+        params: {
+          format: 'jsonv2',
+          lat: userLat,
+          lon: userLng,
+          zoom: 12,
+          addressdetails: 1
+        },
+        headers: {
+          'User-Agent': 'MedVerifyApp/1.0',
+          'Accept-Language': 'en'
+        },
+        timeout: 5000
+      });
+
+      const addr = nomRes.data?.address || {};
+      const city =
+        addr.city ||
+        addr.town ||
+        addr.village ||
+        addr.suburb ||
+        addr.municipality ||
+        addr.state_district ||
+        addr.county;
+      const state = addr.state;
+      resolvedName = formatCompactLocation(city, state) || nomRes.data?.name || null;
+    } catch (nomErr) {
+      console.warn(`⚠️ Nominatim reverse geocode failed: ${nomErr.message}`);
+    }
+  }
+
+  if (resolvedName) {
+    if (reverseGeocodeCache.size > 200) {
+      reverseGeocodeCache.clear();
+    }
+    reverseGeocodeCache.set(cacheKey, resolvedName);
+  }
+
+  return resolvedName;
+}
+
 module.exports = {
   locatePharmacies,
   locatePharmaciesOla,
   locatePharmaciesOSM,
+  reverseGeocodeLocation,
   isValidPharmacy,
   isGenericPharmacy,
   parseCoordinates,

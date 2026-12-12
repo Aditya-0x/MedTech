@@ -44,11 +44,20 @@
 - [x] Client Dockerfile (multi-stage non-root Nginx on port 8080, build args for `VITE_API_URL` & `VITE_GOOGLE_CLIENT_ID`)
 - [x] Nginx configuration (SPA fallback, `/api/` proxy to `server:5000`, CSP for Google Sign-In/AdSense/avatars, preserved security headers across locations, no-cache `service-worker.js`)
 - [x] Docker Compose & `start.bat` (healthy DB dependency, `env_file` preservation, Prisma schema sync)
-- [x] GitHub Actions CI/CD (OIDC, QEMU/Buildx ARM64 builds, single-line image tag output, CDK deploy, S3/CloudFront deploy, authenticated smoke tests)
+- [x] GitHub Actions CI/CD (OIDC, Buildx ARM64 builds, single-line image tag output, CDK deploy, S3/CloudFront deploy, smoke tests)
 - [x] Offline deterministic `node:test` unit suite (`server/tests/unit.test.js`) and cleaned up `server/tests/*.js` scripts
 - [x] Updated `vercel.json`, `hosting_guide.md`, `README.md`, and `TODO.md`
 
-## Phase 5: Production Hardening 🔄 IN PROGRESS
+## Phase 5: 2026 Atmospheric UI Overhaul & Conversational UX ✅ COMPLETE
+- [x] Abstract geometric SVG collapsible navigation rail (`Sidebar.jsx`, `SidebarIcons.jsx`) & borderless layout
+- [x] Unified pill composer (`ClaimInput.jsx`) with inline `+` image attachment, autofocus/autofill fixes, and `Stop` abort support
+- [x] Multi-turn Claims & TruMeds conversation thread (`ConversationTurn.jsx`) with inline 4-dot pulsing loader
+- [x] Plain-English AI synthesis & tabbed result cards (`ResultCard.jsx`, `GenericFinder.jsx`, `GlassPrimitives.jsx`, `SourceBadge.jsx`)
+- [x] Server-side reverse-geocoding endpoint (`GET /api/generic/location`) for CSP-safe bottom-right location pill
+- [x] Zero-scroll `About` and `Contact` pages (`About.jsx`, `Contact.jsx`) with creator bio (`Aditya Verma — AI & ML Engineer`)
+- [x] Removed unused legacy frontend components (`Header.jsx`, `ImageUpload.jsx`, `LoadingSpinner.jsx`, `client/public/showcase/`)
+
+## Phase 6: Production Hardening 🔄 IN PROGRESS
 - [x] Health check endpoints with dependency checks
 - [x] Request correlation IDs (`requestId` in `/api/verify` and `/api/generic/analyze`)
 - [ ] WAF rules (create separate stack / attach WebACL to CloudFront & ALB)

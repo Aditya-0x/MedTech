@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
   --color-primary: #006b58;
@@ -57,6 +58,7 @@
 
   --font-headline: "Anybody", serif;
   --font-body: "Manrope", sans-serif;
+  --font-ui: "Plus Jakarta Sans", "Manrope", -apple-system, BlinkMacSystemFont, sans-serif;
 
   --radius-sm: 0.5rem;
   --radius: 1rem;
@@ -82,94 +84,56 @@
   100% { background-position: 200% 50%; }
 }
 
-@keyframes mascotFloat {
-  0%, 100% { transform: translateY(0px) rotate(0deg); }
-  50% { transform: translateY(-7px) rotate(1.5deg); }
-}
-
-@keyframes blinkEyes {
-  0%, 84%, 90%, 100% { transform: scaleY(1); }
-  87%, 93% { transform: scaleY(0.12); }
-}
-
-@keyframes heartBeatGlow {
-  0%, 100% { transform: scale(1); opacity: 0.45; }
-  20% { transform: scale(1.09); opacity: 0.78; }
-  36% { transform: scale(1.02); opacity: 0.55; }
-  52% { transform: scale(1.13); opacity: 0.85; }
-}
-
-@keyframes ecgDash {
-  0% { stroke-dashoffset: 180; opacity: 0.3; }
-  25% { opacity: 1; }
-  100% { stroke-dashoffset: 0; opacity: 0.85; }
-}
-
-@keyframes orbitSlow {
-  from { transform: rotate(0deg); }
-  to { transform: rotate(360deg); }
-}
-
 @keyframes warmFadeSlide {
-  from { opacity: 0; transform: translateY(8px) scale(0.985); }
-  to { opacity: 1; transform: translateY(0) scale(1); }
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
 }
 
-@keyframes waveBar {
-  0%, 100% { transform: scaleY(0.35); }
-  50% { transform: scaleY(1); }
+@keyframes dotPulseWave {
+  0%, 80%, 100% {
+    transform: scale(0.58);
+    opacity: 0.32;
+    box-shadow: 0 0 0 0 transparent;
+    background-color: var(--color-primary);
+  }
+  40% {
+    transform: scale(1.32);
+    opacity: 1;
+    box-shadow: 0 0 14px 3px color-mix(in srgb, var(--color-primary-fixed-dim) 55%, transparent);
+    background-color: var(--color-primary-fixed-dim);
+  }
 }
 
-@keyframes progressShine {
-  0% { transform: translateX(-100%); }
-  100% { transform: translateX(220%); }
-}
-
-.animate-mascot-float {
-  animation: mascotFloat 3.6s ease-in-out infinite;
-}
-
-.animate-blink-eyes {
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: blinkEyes 4.8s ease-in-out infinite;
-}
-
-.animate-heartbeat-glow {
-  animation: heartBeatGlow 2.2s ease-in-out infinite;
-}
-
-.animate-ecg-dash {
-  stroke-dasharray: 180;
-  animation: ecgDash 2.4s linear infinite;
-}
-
-.animate-orbit-slow {
-  animation: orbitSlow 14s linear infinite;
+@keyframes ambientBreathe {
+  0%, 100% {
+    transform: scale(0.96);
+    opacity: 0.45;
+  }
+  50% {
+    transform: scale(1.06);
+    opacity: 0.72;
+  }
 }
 
 .animate-warm-fade-slide {
-  animation: warmFadeSlide 0.45s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: warmFadeSlide 0.5s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
-.animate-wave-bar {
-  transform-origin: bottom;
-  animation: waveBar 1s ease-in-out infinite;
+.animate-dot-wave {
+  animation: dotPulseWave 1.5s ease-in-out infinite;
 }
 
-.animate-progress-shine {
-  animation: progressShine 1.8s ease-in-out infinite;
+.animate-ambient-breathe {
+  animation: ambientBreathe 6s ease-in-out infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .animate-mascot-float,
-  .animate-blink-eyes,
-  .animate-heartbeat-glow,
-  .animate-ecg-dash,
-  .animate-orbit-slow,
-  .animate-wave-bar,
-  .animate-progress-shine {
+  .animate-dot-wave,
+  .animate-warm-fade-slide,
+  .animate-ambient-breathe {
     animation: none !important;
+    transform: none !important;
+    opacity: 1 !important;
   }
 }
 
@@ -213,17 +177,8 @@ body, header, footer, main, .bg-surface, .bg-surface-container, .bg-surface-cont
   transition: background-color 0.3s cubic-bezier(0.4, 0, 0.2, 1), border-color 0.3s cubic-bezier(0.4, 0, 0.2, 1), color 0.3s cubic-bezier(0.4, 0, 0.2, 1), box-shadow 0.3s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
-/* Hide cursor follower magnifying glass on touch devices */
-@media (hover: none) {
-  #mag-glass-follower {
-    display: none !important;
-  }
-  .cursor-crosshair {
-    cursor: default !important;
-  }
-}
-
 .dark {
+  color-scheme: dark;
   --color-primary: #50dcbc;
   --color-on-primary: #00382d;
   --color-primary-container: #005142;
@@ -285,6 +240,27 @@ body, header, footer, main, .bg-surface, .bg-surface-container, .bg-surface-cont
 body {
   background-color: var(--color-background);
   color: var(--color-on-background);
+}
+/* Prevent Chrome/Edge autofill from painting an opaque light box inside transparent pill inputs */
+input:-webkit-autofill,
+input:-webkit-autofill:hover,
+input:-webkit-autofill:focus,
+input:-webkit-autofill:active,
+input:autofill {
+  -webkit-box-shadow: 0 0 0 1000px transparent inset !important;
+  box-shadow: 0 0 0 1000px transparent inset !important;
+  -webkit-text-fill-color: var(--color-on-surface) !important;
+  caret-color: var(--color-on-surface) !important;
+  background-color: transparent !important;
+  transition: background-color 999999s ease-in-out 0s;
+}
+.dark input:-webkit-autofill,
+.dark input:-webkit-autofill:hover,
+.dark input:-webkit-autofill:focus,
+.dark input:-webkit-autofill:active,
+.dark input:autofill {
+  -webkit-text-fill-color: #ffffff !important;
+  caret-color: #ffffff !important;
 }
 ::selection {
   background-color: var(--color-primary-container);

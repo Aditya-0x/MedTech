@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const { analyzeGenericMedicine } = require('../services/genericDrugService');
-const { locatePharmaciesOla, locatePharmaciesOSM } = require('../services/pharmacyLocator');
+const { locatePharmaciesOla, locatePharmaciesOSM, reverseGeocodeLocation, parseCoordinates } = require('../services/pharmacyLocator');
 const zdrScrubber = require('../utils/zdrScrubber');
 const { withCircuitBreaker, circuitBreakers } = require('../utils/circuitBreaker');
 const { createImageUploadMiddleware } = require('../middleware/imageUpload');
@@ -170,6 +170,20 @@ router.post('/generic/analyze', handleUpload, async (req, res) => {
       : safeMessage;
 
     return errorResponse(res, status, responseMsg, code);
+  }
+});
+
+// Reverse-geocode GPS coordinates into a concise place name for the UI
+router.get('/generic/location', async (req, res) => {
+  try {
+    const { userLat, userLng } = parseCoordinates(req.query.lat, req.query.lng);
+    const locationName = await reverseGeocodeLocation(userLat, userLng);
+    return res.json({
+      success: true,
+      locationName: locationName || null
+    });
+  } catch (err) {
+    return errorResponse(res, 400, err.message || 'Invalid coordinates.', 'INVALID_COORDINATES');
   }
 });
 

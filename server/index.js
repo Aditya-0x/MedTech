@@ -157,7 +157,8 @@ app.get('/api', (req, res) => {
         delete: 'DELETE /api/history/:id'
       },
       generic: {
-        analyze: 'POST /api/generic/analyze'
+        analyze: 'POST /api/generic/analyze',
+        location: 'GET /api/generic/location'
       }
     }
   });

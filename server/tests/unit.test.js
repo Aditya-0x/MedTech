@@ -24,6 +24,7 @@ const {
   parseJsonResponse,
   callWithModelFallback,
 } = require('../services/geminiClient');
+const { parseCoordinates } = require('../services/pharmacyLocator');
 
 function resetAllCircuitBreakers() {
   for (const breaker of Object.values(circuitBreakers)) {
@@ -450,6 +451,8 @@ test.describe('Verify & Generic Route Smoke Checks', () => {
       locatePharmacies: async () => mockPharmacies,
       locatePharmaciesOla: async () => mockPharmacies,
       locatePharmaciesOSM: async () => mockPharmacies,
+      reverseGeocodeLocation: async () => 'Bengaluru, Karnataka',
+      parseCoordinates,
     });
 
     const verifyRouter = require('../routes/verify');
@@ -551,6 +554,18 @@ test.describe('Verify & Generic Route Smoke Checks', () => {
     });
     assert.equal(missingRes.status, 400);
     assert.equal((await missingRes.json()).code, 'MISSING_INPUT');
+  });
+
+  test('GET /api/generic/location resolves place name and validates coordinates', async () => {
+    const okRes = await fetch(`${baseUrl}/api/generic/location?lat=12.9716&lng=77.5946`);
+    assert.equal(okRes.status, 200);
+    const okData = await okRes.json();
+    assert.equal(okData.success, true);
+    assert.equal(okData.locationName, 'Bengaluru, Karnataka');
+
+    const badRes = await fetch(`${baseUrl}/api/generic/location?lat=invalid&lng=77.5`);
+    assert.equal(badRes.status, 400);
+    assert.equal((await badRes.json()).code, 'INVALID_COORDINATES');
   });
 });
 
@@ -678,6 +693,7 @@ test.describe('Full App & Auth/History Route Smoke Checks', () => {
     const apiData = await apiRes.json();
     assert.equal(apiData.name, 'Med-Verify API');
     assert.ok(apiData.endpoints.verify);
+    assert.ok(apiData.endpoints.generic.location);
 
     const notFoundRes = await fetch(`${baseUrl}/api/does-not-exist`);
     assert.equal(notFoundRes.status, 404);
