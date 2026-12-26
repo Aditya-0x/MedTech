@@ -2,13 +2,15 @@ const crypto = require('crypto');
 
 const MAX_SAMPLES_PER_BUCKET = 200;
 const REQUEST_ID_RE = /^[a-zA-Z0-9._-]{1,100}$/;
+// W3C Trace Context (OpenTelemetry): version-traceId(32hex)-spanId(16hex)-flags(2hex)
+const TRACEPARENT_RE = /^00-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$/i;
 
 const buckets = new Map();
 
 function normalizeRouteKey(method, path) {
-  // Collapse dynamic IDs (CUIDs/UUIDs/long tokens) so cardinality stays bounded
   const clean = (path || '/').split('?')[0]
-    .replace(/\/history\/[^/]+/g, '/history/:id');
+    .replace(/\/history\/[^/]+/g, '/history/:id')
+    .replace(/\/jobs\/[^/]+/g, '/jobs/:id');
   return `${method} ${clean}`;
 }
 
@@ -54,9 +56,32 @@ function resetLatencyMetrics() {
   buckets.clear();
 }
 
+function parseOrCreateTrace(traceparentHeader) {
+  if (typeof traceparentHeader === 'string') {
+    const match = TRACEPARENT_RE.exec(traceparentHeader.trim());
+    if (match && !/^0+$/.test(match[1])) {
+      const spanId = crypto.randomBytes(8).toString('hex');
+      return {
+        traceId: match[1].toLowerCase(),
+        parentSpanId: match[2].toLowerCase(),
+        spanId,
+        traceparent: `00-${match[1].toLowerCase()}-${spanId}-${match[3].toLowerCase()}`,
+      };
+    }
+  }
+  const traceId = crypto.randomBytes(16).toString('hex');
+  const spanId = crypto.randomBytes(8).toString('hex');
+  return {
+    traceId,
+    parentSpanId: null,
+    spanId,
+    traceparent: `00-${traceId}-${spanId}-01`,
+  };
+}
+
 /**
- * Structured JSON logger + X-Request-Id trace propagation + p50/p95 latency ring buffer.
- * Never logs request bodies, headers, API keys, or PHI.
+ * Structured JSON logger + X-Request-Id + W3C OpenTelemetry traceparent propagation
+ * + bounded p50/p95 latency ring buffer. Never logs request bodies, headers, keys, or PHI.
  */
 function telemetryMiddleware(req, res, next) {
   const startNs = process.hrtime.bigint();
@@ -66,8 +91,11 @@ function telemetryMiddleware(req, res, next) {
       ? incomingId.trim()
       : `mv_${crypto.randomBytes(6).toString('hex')}`;
 
+  const trace = parseOrCreateTrace(req.headers.traceparent);
   req.requestId = requestId;
+  req.trace = trace;
   res.setHeader('X-Request-Id', requestId);
+  res.setHeader('traceparent', trace.traceparent);
 
   res.on('finish', () => {
     const durationMs = Number(process.hrtime.bigint() - startNs) / 1e6;
@@ -75,7 +103,6 @@ function telemetryMiddleware(req, res, next) {
     const routeKey = normalizeRouteKey(req.method, path);
     recordMetric(routeKey, durationMs, res.statusCode);
 
-    // Avoid flooding logs with successful /health probes or test noise
     if (process.env.NODE_ENV === 'test') return;
     if (path === '/health' && res.statusCode < 400) return;
 
@@ -83,6 +110,9 @@ function telemetryMiddleware(req, res, next) {
       level: res.statusCode >= 500 ? 'error' : res.statusCode >= 400 ? 'warn' : 'info',
       ts: new Date().toISOString(),
       requestId,
+      traceId: trace.traceId,
+      spanId: trace.spanId,
+      ...(trace.parentSpanId && { parentSpanId: trace.parentSpanId }),
       method: req.method,
       path,
       status: res.statusCode,
@@ -99,4 +129,5 @@ module.exports = {
   telemetryMiddleware,
   getLatencyMetrics,
   resetLatencyMetrics,
+  parseOrCreateTrace,
 };

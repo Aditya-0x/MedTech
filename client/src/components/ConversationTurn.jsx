@@ -65,6 +65,8 @@ export function UserPromptBubble({ text, imagePreview, fallbackLabel = 'Uploaded
           <img
             src={imagePreview}
             alt="Submitted prescription or claim screenshot"
+            loading="lazy"
+            decoding="async"
             className="max-h-36 rounded-2xl object-cover mb-2.5 border border-black/[0.08] dark:border-white/[0.1]"
           />
         )}

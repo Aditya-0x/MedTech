@@ -812,4 +812,57 @@ test.describe('Full App & Auth/History Route Smoke Checks', () => {
     assert.equal(pageData.pagination.limit, 5);
     assert.ok(pageData.pagination.total >= 1);
   });
+
+  test('supports Argon2id hashing, legacy bcrypt rehash detection, RBAC, traceparent, and async jobQueue', async () => {
+    const { hashPassword, verifyPassword, needsRehash, isArgon2Hash } = require('../utils/passwordHash');
+    const bcrypt = require('bcryptjs');
+    const hash = await hashPassword('StrongPass!2026');
+    assert.equal(isArgon2Hash(hash), true);
+    assert.equal(await verifyPassword('StrongPass!2026', hash), true);
+    assert.equal(await verifyPassword('WrongPass', hash), false);
+    assert.equal(needsRehash(hash), false);
+
+    const legacyHash = await bcrypt.hash('OldPass!123', 4);
+    assert.equal(await verifyPassword('OldPass!123', legacyHash), true);
+    assert.equal(needsRehash(legacyHash), true);
+
+    // W3C OpenTelemetry traceparent propagation
+    const inboundTrace = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+    const traceRes = await fetch(`${baseUrl}/health`, { headers: { traceparent: inboundTrace } });
+    const outTrace = traceRes.headers.get('traceparent') || '';
+    assert.ok(outTrace.startsWith('00-4bf92f3577b34da6a3ce929d0e0e4736-'));
+    assert.notEqual(outTrace, inboundTrace); // fresh spanId per hop
+
+    // RBAC: regular USER gets 403, ADMIN gets 200
+    const jwt = require('jsonwebtoken');
+    const userToken = jwt.sign({ id: 'user-1', email: 'clinician@medverify.test', name: 'Dr. Test' }, process.env.JWT_SECRET, { algorithm: 'HS256', expiresIn: '1h' });
+    const denyRes = await fetch(`${baseUrl}/api/admin/metrics`, { headers: { Authorization: `Bearer ${userToken}` } });
+    assert.equal(denyRes.status, 403);
+
+    process.env.ADMIN_EMAILS = 'clinician@medverify.test';
+    try {
+      const allowRes = await fetch(`${baseUrl}/api/admin/metrics`, { headers: { Authorization: `Bearer ${userToken}` } });
+      assert.equal(allowRes.status, 200);
+      const adminData = await allowRes.json();
+      assert.equal(adminData.metrics.passwordHashAlgorithm, 'argon2id');
+    } finally {
+      delete process.env.ADMIN_EMAILS;
+    }
+
+    // Async JobQueue retries once then completes
+    const { JobQueue } = require('../utils/jobQueue');
+    const q = new JobQueue({ concurrency: 1, maxRetries: 2 });
+    let tries = 0;
+    const jid = q.enqueue('test', async () => {
+      tries += 1;
+      if (tries === 1) throw new Error('transient');
+      return { ok: true };
+    });
+    for (let i = 0; i < 40; i++) {
+      await new Promise((r) => setTimeout(r, 25));
+      if (q.get(jid).status === 'completed') break;
+    }
+    assert.equal(q.get(jid).status, 'completed');
+    assert.equal(tries, 2);
+  });
 });

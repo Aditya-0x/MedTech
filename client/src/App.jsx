@@ -404,6 +404,7 @@ export default function App() {
             isLandingHero || hasDockedBar || isInfoPage ? 'pt-16 md:pt-0' : 'pt-20 md:pt-14'
           }`}
         >
+          <div key={location.pathname} className="w-full flex-grow flex flex-col items-center animate-page-enter">
           <Routes>
             <Route
               path="/history"
@@ -574,6 +575,7 @@ export default function App() {
               }
             />
           </Routes>
+          </div>
         </main>
 
         {!hasDockedBar && <Footer minimal={isLandingHero || isInfoPage} />}

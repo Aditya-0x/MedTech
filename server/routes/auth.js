@@ -2,11 +2,11 @@ const express = require('express');
 const crypto = require('crypto');
 const router = express.Router();
 const jwt = require('jsonwebtoken');
-const bcrypt = require('bcryptjs');
 const { prisma } = require('../prisma/client');
 const { ensureDbConnected } = require('../config/db');
 const { sendWelcomeEmail, sendOtpEmail, sendContactEmail } = require('../services/emailService');
 const { withCircuitBreaker } = require('../utils/circuitBreaker');
+const { hashPassword, verifyPassword, needsRehash } = require('../utils/passwordHash');
 
 // JWT_SECRET must be set in environment - no fallback for security
 const JWT_SECRET = process.env.JWT_SECRET;
@@ -50,13 +50,37 @@ function verifyOtpHash(emailKey, otpCode, storedHash) {
   return crypto.timingSafeEqual(expectedBuf, storedBuf);
 }
 
+// Role-based access control (RBAC) allowlist — defaults every account to 'USER'
+function resolveUserRole(email) {
+  const admins = (process.env.ADMIN_EMAILS || '')
+    .split(',')
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+  return email && admins.includes(email.toLowerCase()) ? 'ADMIN' : 'USER';
+}
+
+function requireRole(...allowedRoles) {
+  return (req, res, next) => {
+    const role = req.user?.role || 'USER';
+    if (!allowedRoles.includes(role)) {
+      return res.status(403).json({
+        success: false,
+        error: 'Insufficient permissions for this resource.',
+        code: 'FORBIDDEN'
+      });
+    }
+    return next();
+  };
+}
+
 // Generate our own JWT for session
 const SESSION_COOKIE_NAME = 'mv_token';
 const SESSION_MAX_AGE_SECONDS = 7 * 24 * 60 * 60;
 
 const generateToken = (user) => {
+  const role = resolveUserRole(user.email);
   return jwt.sign(
-    { id: user.id, email: user.email, name: user.name, picture: user.picture, points: user.points },
+    { id: user.id, email: user.email, name: user.name, picture: user.picture, points: user.points, role },
     JWT_SECRET,
     { algorithm: 'HS256', expiresIn: '7d' }
   );
@@ -175,7 +199,7 @@ router.post('/auth/register', async (req, res) => {
       });
     }
 
-    const passwordHash = await bcrypt.hash(password, 12);
+    const passwordHash = await hashPassword(password);
 
     const user = await prisma.user.create({
       data: {
@@ -267,13 +291,22 @@ router.post('/auth/login', async (req, res) => {
       });
     }
 
-    const validPassword = await bcrypt.compare(password, user.passwordHash);
+    const validPassword = await verifyPassword(password, user.passwordHash);
     if (!validPassword) {
       return res.status(401).json({
         success: false,
         error: 'Invalid email or password',
         code: 'INVALID_CREDENTIALS'
       });
+    }
+
+    // Opportunistically upgrade legacy bcrypt hashes to Argon2id on successful login
+    if (needsRehash(user.passwordHash) && typeof prisma.user.update === 'function') {
+      hashPassword(password)
+        .then((upgradedHash) =>
+          prisma.user.update({ where: { id: user.id }, data: { passwordHash: upgradedHash } })
+        )
+        .catch(() => {});
     }
 
     const token = generateToken(user);
@@ -830,7 +863,7 @@ const authenticateToken = async (req, res, next) => {
       });
     }
 
-    req.user = user;
+    req.user = { ...user, role: resolveUserRole(user.email) };
     next();
   } catch (err) {
     console.error('❌ Auth middleware DB error:', err.message);
@@ -929,5 +962,7 @@ router.post('/contact', async (req, res) => {
 module.exports = {
   router,
   authenticateToken,
+  requireRole,
+  resolveUserRole,
   JWT_SECRET
 };

@@ -5,12 +5,14 @@ const cors = require('cors');
 const rateLimit = require('express-rate-limit');
 const { connectDB, checkDbHealth } = require('./config/db');
 const verifyRouter = require('./routes/verify');
-const { router: authRouter } = require('./routes/auth');
+const { router: authRouter, authenticateToken, requireRole } = require('./routes/auth');
 const historyRouter = require('./routes/history');
 const genericRouter = require('./routes/generic');
 const securityHeaders = require('./middleware/securityHeaders');
 const { getCircuitBreakerHealth } = require('./utils/circuitBreaker');
 const { telemetryMiddleware, getLatencyMetrics } = require('./utils/telemetry');
+const { jobQueue } = require('./utils/jobQueue');
+const { getHashAlgorithm } = require('./utils/passwordHash');
 const { disconnectPrisma } = require('./prisma/client');
 
 // Connect to PostgreSQL asynchronously on startup
@@ -74,8 +76,8 @@ app.use(cors((req, callback) => {
       origin: true,
       credentials: true,
       methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-      allowedHeaders: ['Content-Type', 'Authorization', 'Idempotency-Key', 'X-Request-Id'],
-      exposedHeaders: ['X-Request-Id']
+      allowedHeaders: ['Content-Type', 'Authorization', 'Idempotency-Key', 'X-Request-Id', 'traceparent'],
+      exposedHeaders: ['X-Request-Id', 'traceparent']
     });
   }
 
@@ -137,8 +139,24 @@ app.get('/health', async (req, res) => {
       circuitBreakers: circuitBreakerHealth
     },
     metrics: {
-      latency: getLatencyMetrics()
+      latency: getLatencyMetrics(),
+      jobs: jobQueue.stats()
     }
+  });
+});
+
+// Admin-only RBAC operational metrics endpoint
+app.get('/api/admin/metrics', authenticateToken, requireRole('ADMIN'), (req, res) => {
+  res.json({
+    success: true,
+    metrics: {
+      latency: getLatencyMetrics(),
+      jobs: jobQueue.stats(),
+      circuitBreakers: getCircuitBreakerHealth(),
+      passwordHashAlgorithm: getHashAlgorithm(),
+      cacheBackend: process.env.REDIS_URL ? 'redis' : 'memory',
+    },
+    timestamp: new Date().toISOString()
   });
 });
 

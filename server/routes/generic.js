@@ -5,9 +5,9 @@ const { locatePharmaciesOla, locatePharmaciesOSM, reverseGeocodeLocation, parseC
 const zdrScrubber = require('../utils/zdrScrubber');
 const { withCircuitBreaker, circuitBreakers } = require('../utils/circuitBreaker');
 const { createImageUploadMiddleware } = require('../middleware/imageUpload');
-const { TtlCache } = require('../utils/ttlCache');
+const { createAppCache } = require('../utils/cache');
 
-const locationCache = new TtlCache({ maxEntries: 500, defaultTtlMs: 30 * 60 * 1000 });
+const locationCache = createAppCache({ namespace: 'mv:loc', maxEntries: 500, defaultTtlMs: 30 * 60 * 1000 });
 
 const handleUpload = createImageUploadMiddleware(
   'Unsupported format. Please upload a JPG, JPEG, PNG, WEBP, or GIF prescription/medicine image.'
@@ -181,7 +181,7 @@ router.get('/generic/location', async (req, res) => {
   try {
     const { userLat, userLng } = parseCoordinates(req.query.lat, req.query.lng);
     const cacheKey = `${userLat.toFixed(2)},${userLng.toFixed(2)}`;
-    const cached = locationCache.get(cacheKey);
+    const cached = await locationCache.get(cacheKey);
     if (cached !== undefined) {
       return res.json({
         success: true,
@@ -191,7 +191,7 @@ router.get('/generic/location', async (req, res) => {
     }
     const locationName = (await reverseGeocodeLocation(userLat, userLng)) || null;
     if (locationName) {
-      locationCache.set(cacheKey, locationName);
+      await locationCache.set(cacheKey, locationName);
     }
     return res.json({
       success: true,

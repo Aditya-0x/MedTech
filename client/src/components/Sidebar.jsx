@@ -298,6 +298,10 @@ export default function Sidebar({
                 <img
                   src={user.picture}
                   alt={user.name}
+                  width="28"
+                  height="28"
+                  loading="lazy"
+                  decoding="async"
                   className="w-7 h-7 rounded-full object-cover border border-black/10 dark:border-white/15 shrink-0"
                   referrerPolicy="no-referrer"
                 />

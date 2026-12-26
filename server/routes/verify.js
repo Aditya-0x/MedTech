@@ -10,6 +10,7 @@ const { searchFdaAlerts } = require('../services/openFdaService');
 const zdrScrubber = require('../utils/zdrScrubber');
 const { withCircuitBreaker, circuitBreakers } = require('../utils/circuitBreaker');
 const { createImageUploadMiddleware } = require('../middleware/imageUpload');
+const { jobQueue } = require('../utils/jobQueue');
 
 const handleUpload = createImageUploadMiddleware(
   'Unsupported file format. Please upload a JPG, JPEG, PNG, WEBP, or GIF screenshot.'
@@ -227,6 +228,37 @@ router.post('/verify', handleUpload, async (req, res) => {
 
     return errorResponse(res, status, detailedMessage, code);
   }
+});
+
+// Async background verification queue endpoint (heavy OCR / multi-source calls)
+router.post('/verify/async', async (req, res) => {
+  const rawClaim = typeof req.body?.claim === 'string' ? req.body.claim.trim() : '';
+  const scrubbed = zdrScrubber.scrub(rawClaim);
+  if (!scrubbed || scrubbed.length < 10) {
+    return errorResponse(res, 400, 'Please provide a claim of at least 10 characters.', 'CLAIM_TOO_SHORT');
+  }
+  const jobId = jobQueue.enqueue('verify_claim', async () => {
+    const [whoData, healthfinderData, pubmedData, trialsData, fdaData] = await Promise.all([
+      withCircuitBreaker('who', () => queryWHOData(scrubbed)).catch(() => []),
+      withCircuitBreaker('healthfinder', () => getHealthRecommendations(scrubbed)).catch(() => []),
+      withCircuitBreaker('pubmed', () => searchPubMed(scrubbed)).catch(() => []),
+      withCircuitBreaker('clinicaltrials', () => searchClinicalTrials(scrubbed)).catch(() => []),
+      withCircuitBreaker('openfda', () => searchFdaAlerts(scrubbed)).catch(() => []),
+    ]);
+    const verdict = await withCircuitBreaker('gemini', () =>
+      factCheckClaim(scrubbed, whoData, healthfinderData, pubmedData, trialsData, fdaData)
+    );
+    return { claim: scrubbed.slice(0, 500), verdict };
+  });
+  return res.status(202).json({ success: true, jobId, status: 'queued' });
+});
+
+router.get('/jobs/:jobId', (req, res) => {
+  const job = jobQueue.get(req.params.jobId);
+  if (!job) {
+    return errorResponse(res, 404, 'Job not found or expired.', 'JOB_NOT_FOUND');
+  }
+  return res.json({ success: true, job });
 });
 
 // Health check endpoint for this route

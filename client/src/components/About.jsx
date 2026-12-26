@@ -84,12 +84,19 @@ export default function About({ theme = 'dark' }) {
       <GlassCard as="section" className="p-5 sm:p-6 flex flex-col sm:flex-row items-center sm:items-start gap-5">
         <div className="relative shrink-0">
           {!avatarFailed ? (
-            <img
-              src="/aditya.jpg"
-              alt="Aditya Verma"
-              className="w-20 h-20 sm:w-24 sm:h-24 rounded-full object-cover border border-black/[0.08] dark:border-white/[0.12] shadow-soft"
-              onError={() => setAvatarFailed(true)}
-            />
+            <picture>
+              <source srcSet="/aditya.webp" type="image/webp" />
+              <img
+                src="/aditya.jpg"
+                alt="Aditya Verma"
+                width="96"
+                height="96"
+                loading="lazy"
+                decoding="async"
+                className="w-20 h-20 sm:w-24 sm:h-24 rounded-full object-cover border border-black/[0.08] dark:border-white/[0.12] shadow-soft"
+                onError={() => setAvatarFailed(true)}
+              />
+            </picture>
           ) : (
             <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-full bg-primary/15 dark:bg-primary-fixed/15 border border-primary/25 text-primary dark:text-primary-fixed flex items-center justify-center font-headline text-xl">
               AV

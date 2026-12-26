@@ -159,7 +159,7 @@ export default function ClaimInput({
         {/* Attached screenshot chip */}
         {preview && (
           <div className="shrink-0 flex items-center gap-2 bg-surface-container-low border border-outline-variant/40 rounded-full pl-1 pr-2 py-1 max-w-[165px]">
-            <img src={preview} alt="Attached screenshot" className="w-6 h-6 rounded-full object-cover shrink-0" />
+            <img src={preview} alt="Attached screenshot" width="24" height="24" loading="lazy" decoding="async" className="w-6 h-6 rounded-full object-cover shrink-0" />
             <span className="font-body text-xs text-on-surface truncate hidden sm:inline">{file?.name}</span>
             <button
               type="button"
