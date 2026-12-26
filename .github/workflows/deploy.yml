@@ -1,9 +1,9 @@
 name: Deploy to AWS
 
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
     branches: [main]
   workflow_dispatch:
     inputs:
@@ -23,78 +23,69 @@ env:
   ECS_SERVICE: med-verify-server-${{ github.event.inputs.environment || 'staging' }}
   ECS_CLUSTER: med-verify-${{ github.event.inputs.environment || 'staging' }}-cluster
   CONTAINER_NAME: server
+  TARGET_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
 
 permissions:
   id-token: write
   contents: read
 
+concurrency:
+  group: deploy-${{ github.event.inputs.environment || 'staging' }}
+  cancel-in-progress: false
+
 jobs:
   # ==========================================
-  # Lint & Test
+  # Preflight: check AWS OIDC secrets
   # ==========================================
-  lint-and-test:
-    name: Lint & Test
+  check-aws-config:
+    name: Check AWS Config
     runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success')
+    outputs:
+      configured: ${{ steps.check.outputs.configured }}
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-          cache: 'npm'
-          cache-dependency-path: server/package-lock.json
-
-      - name: Install server dependencies
-        run: cd server && npm ci
-
-      - name: Run server linting
+      - name: Verify AWS deployment secrets
+        id: check
+        env:
+          AWS_DEPLOY_ROLE_ARN: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
         run: |
-          cd server
-          if node -e "const p=require('./package.json'); process.exit(p.scripts && p.scripts.lint ? 0 : 1)"; then
-            npm run lint
+          if [ -z "$AWS_DEPLOY_ROLE_ARN" ] || [ -z "$AWS_ACCOUNT_ID" ]; then
+            if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+              echo "::error::Missing required GitHub secrets: AWS_DEPLOY_ROLE_ARN and/or AWS_ACCOUNT_ID."
+              exit 1
+            fi
+            echo "::warning::AWS_DEPLOY_ROLE_ARN / AWS_ACCOUNT_ID not configured — skipping automatic AWS deploy."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
           else
-            echo "No lint script configured in server/package.json"
+            echo "configured=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Run server unit tests
-        run: cd server && npm test
-        env:
-          JWT_SECRET: ci-test-jwt-secret-minimum-32-characters-long
-          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
-          MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
-
-      - name: Install client dependencies
-        run: cd client && npm ci
-
-      - name: Run client linting
-        run: |
-          cd client
-          if node -e "const p=require('./package.json'); process.exit(p.scripts && p.scripts.lint ? 0 : 1)"; then
-            npm run lint
-          else
-            echo "No lint script configured in client/package.json"
-          fi
-
-      - name: Build client
-        run: cd client && npm run build
-        env:
-          VITE_GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+  # ==========================================
+  # Gate manual dispatches on full CI
+  # ==========================================
+  verify:
+    name: Run CI Gate
+    needs: check-aws-config
+    if: github.event_name == 'workflow_dispatch' && needs.check-aws-config.outputs.configured == 'true'
+    uses: ./.github/workflows/ci.yml
+    secrets: inherit
 
   # ==========================================
   # Build & Push Server Image
   # ==========================================
   build-server:
     name: Build & Push Server Image
-    needs: lint-and-test
+    needs: [check-aws-config, verify]
     runs-on: ubuntu-24.04-arm
-    if: github.event_name != 'pull_request'
+    if: ${{ !cancelled() && needs.check-aws-config.result == 'success' && needs.check-aws-config.outputs.configured == 'true' && (needs.verify.result == 'success' || needs.verify.result == 'skipped') }}
     outputs:
       image-tag: ${{ steps.set-tag.outputs.tag }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TARGET_SHA }}
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -115,14 +106,14 @@ jobs:
         with:
           images: ${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_REPOSITORY_SERVER }}
           tags: |
-            type=ref,event=branch
-            type=sha,prefix=,format=long
-            type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=${{ env.TARGET_SHA }}
+            type=raw,value=main
+            type=raw,value=latest
 
       - name: Set single-line image tag output
         id: set-tag
         run: |
-          IMAGE_URI="${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_REPOSITORY_SERVER }}:${{ github.sha }}"
+          IMAGE_URI="${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_REPOSITORY_SERVER }}:${{ env.TARGET_SHA }}"
           echo "tag=$IMAGE_URI" >> "$GITHUB_OUTPUT"
 
       - name: Build and push Server image
@@ -133,8 +124,8 @@ jobs:
           push: true
           tags: ${{ steps.meta-server.outputs.tags }}
           labels: ${{ steps.meta-server.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=deploy-server
+          cache-to: type=gha,mode=max,scope=deploy-server
           platforms: linux/arm64
 
   # ==========================================
@@ -144,10 +135,11 @@ jobs:
     name: Deploy Infrastructure
     needs: [build-server]
     runs-on: ubuntu-latest
-    if: github.event_name != 'pull_request'
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TARGET_SHA }}
 
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
@@ -184,10 +176,11 @@ jobs:
     name: Deploy Server Service
     needs: [deploy-infrastructure, build-server]
     runs-on: ubuntu-latest
-    if: github.event_name != 'pull_request'
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TARGET_SHA }}
 
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
@@ -225,10 +218,11 @@ jobs:
     name: Deploy Client
     needs: [deploy-infrastructure]
     runs-on: ubuntu-latest
-    if: github.event_name != 'pull_request'
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TARGET_SHA }}
 
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
@@ -310,7 +304,6 @@ jobs:
     name: Smoke Tests
     needs: [deploy-server, deploy-client]
     runs-on: ubuntu-latest
-    if: github.event_name != 'pull_request'
     steps:
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
@@ -351,7 +344,7 @@ jobs:
         run: |
           FRONTEND_URL="${{ steps.urls.outputs.frontend-url }}"
           for i in {1..5}; do
-            if curl -f -s "$FRONTEND_URL" | grep -q "Med-Verify"; then
+            if curl -f -s "$FRONTEND_URL" | grep -Eq "MedVerify|Med-Verify"; then
               echo "✅ Frontend check passed"
               exit 0
             fi
@@ -384,7 +377,7 @@ jobs:
   # ==========================================
   notify-failure:
     name: Notify Failure
-    needs: [lint-and-test, build-server, deploy-infrastructure, deploy-server, deploy-client, smoke-tests]
+    needs: [check-aws-config, verify, build-server, deploy-infrastructure, deploy-server, deploy-client, smoke-tests]
     if: failure()
     runs-on: ubuntu-latest
     steps:
