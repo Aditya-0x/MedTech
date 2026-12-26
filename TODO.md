@@ -15,7 +15,7 @@
 - [x] Add circuit breakers for external APIs
 - [x] Standardize error handling format
 - [x] Fix IntersectionObserver memory leak
-- [ ] Move session to HttpOnly cookies (pending - JWT in localStorage for now)
+- [x] Move session to HttpOnly cookies (`mv_token` cookie + `POST /api/auth/logout`, client uses `credentials: 'include'`)
 
 ## Phase 2: Database Migration (MongoDB → PostgreSQL) ✅ COMPLETE
 - [x] Design PostgreSQL schema (users, history, otps, audit_logs)
@@ -59,18 +59,22 @@
 
 ## Phase 6: Production Hardening 🔄 IN PROGRESS
 - [x] Health check endpoints with dependency checks
-- [x] Request correlation IDs (`requestId` in `/api/verify` and `/api/generic/analyze`)
+- [x] Request correlation IDs (`X-Request-Id` + W3C `traceparent` propagation & structured JSON request logs)
+- [x] Argon2id password hashing (`@node-rs/argon2`) with legacy bcrypt verification & rehash-on-login
+- [x] RBAC allowlist guard (`ADMIN_EMAILS` / `GET /api/admin/metrics`), Redis-ready TTL cache, pagination & `Idempotency-Key`
+- [x] Bounded async job queue (`POST /api/verify/async`, `GET /api/jobs/:jobId`), `p50`/`p95` latency metrics in `/health`
+- [x] WebP avatar, lazy-loaded images, skeleton loaders, debounced history filter & smooth route transitions
 - [ ] WAF rules (create separate stack / attach WebACL to CloudFront & ALB)
 - [ ] Multi-AZ RDS & automated disaster recovery drill
 - [ ] Load testing
 - [ ] Custom domain + ACM certificate setup (`-c certificateArn=... -c domainName=...`)
-- [ ] X-Ray tracing integration
+- [ ] External OTLP collector / X-Ray exporter integration
 - [ ] CloudWatch Alarms + SNS alerting
 
 ## Remaining Tasks
-1. **Set up GitHub OIDC provider** in AWS IAM for GitHub Actions
-2. **Run `npm install` + `npx prisma generate`** in `server/` and commit initial Prisma migrations
+1. **Set up GitHub OIDC provider** in AWS IAM for GitHub Actions (when deploying to AWS)
+2. **Start PostgreSQL / commit initial Prisma migrations** for fresh `prisma migrate deploy` environments
 3. **Configure custom domain** in Route53 + ACM (`-c certificateArn=...`)
 4. **Add WAF rules** for additional protection
 5. **Configure monitoring alerts** (CloudWatch Alarms + SNS)
-6. **Migrate JWT storage** from `localStorage` to `HttpOnly` cookies
+6. **Review remaining `nodemailer` major-version advisory** (`11.x` breaking change) when upgrading email transport

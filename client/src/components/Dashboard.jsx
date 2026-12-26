@@ -8,7 +8,7 @@ const VERDICT_PILLS = {
   UNVERIFIED: { label: 'UNVERIFIED', color: '#50453e', bg: 'rgba(104, 92, 85, 0.12)' }
 };
 
-export default function Dashboard({ userToken, onSelectReport, onNavigateToVerify }) {
+export default function Dashboard({ isAuthenticated = true, onSelectReport, onNavigateToVerify }) {
   const [history, setHistory] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -24,7 +24,7 @@ export default function Dashboard({ userToken, onSelectReport, onNavigateToVerif
   }, [searchInput]);
 
   const fetchHistory = useCallback(async () => {
-    if (!userToken) {
+    if (!isAuthenticated) {
       setLoading(false);
       return;
     }
@@ -39,9 +39,7 @@ export default function Dashboard({ userToken, onSelectReport, onNavigateToVerif
     setError(null);
     try {
       const res = await fetch(`${API_BASE}/history`, {
-        headers: {
-          'Authorization': `Bearer ${userToken}`
-        },
+        credentials: 'include',
         signal: controller.signal
       });
       const data = await parseJsonSafe(res);
@@ -56,7 +54,7 @@ export default function Dashboard({ userToken, onSelectReport, onNavigateToVerif
         setLoading(false);
       }
     }
-  }, [userToken]);
+  }, [isAuthenticated]);
 
   useEffect(() => {
     fetchHistory();
@@ -79,9 +77,7 @@ export default function Dashboard({ userToken, onSelectReport, onNavigateToVerif
     try {
       const res = await fetch(`${API_BASE}/history/${id}`, {
         method: 'DELETE',
-        headers: {
-          'Authorization': `Bearer ${userToken}`
-        }
+        credentials: 'include'
       });
       const data = await parseJsonSafe(res);
       if (!res.ok) throw new Error(data.error || 'Failed to delete entry');

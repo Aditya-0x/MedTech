@@ -24,7 +24,7 @@ const NAV_ITEMS = [
 
 export default function Sidebar({
   user,
-  token,
+  isAuthenticated,
   theme,
   onToggleTheme,
   onSignInClick,
@@ -57,14 +57,14 @@ export default function Sidebar({
 
   // Fetch recent history entries when signed in so the expanded drawer displays quick links
   useEffect(() => {
-    if (!token) {
+    if (!isAuthenticated) {
       setRecentReports([]);
       return;
     }
 
     const controller = new AbortController();
     fetch(`${API_BASE}/history`, {
-      headers: { Authorization: `Bearer ${token}` },
+      credentials: 'include',
       signal: controller.signal,
     })
       .then(async (res) => {
@@ -77,7 +77,7 @@ export default function Sidebar({
       .catch(() => {});
 
     return () => controller.abort();
-  }, [token]);
+  }, [isAuthenticated]);
 
   const handleNavClick = (item) => {
     setMobileOpen(false);

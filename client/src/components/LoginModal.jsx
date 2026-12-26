@@ -61,6 +61,7 @@ export default function LoginModal({ isOpen, onClose, onLoginSuccess, theme, onT
       try {
         const res = await fetch(`${API_BASE}/auth/google`, {
           method: 'POST',
+          credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ credential: response.credential })
         });
@@ -197,6 +198,7 @@ export default function LoginModal({ isOpen, onClose, onLoginSuccess, theme, onT
     try {
       const res = await fetch(`${API_BASE}/auth/verify-otp`, {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           email: email.trim(),

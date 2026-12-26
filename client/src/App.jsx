@@ -63,9 +63,8 @@ export default function App() {
     document.title = ROUTE_TITLES[location.pathname] || 'Not Found · MedVerify';
   }, [location.pathname]);
 
-  // Authentication and login modal states
+  // Authentication and login modal states (JWT lives in HttpOnly cookie, never localStorage)
   const [user, setUser] = useState(null);
-  const [token, setToken] = useState(null);
   const [isLoginModalOpen, setIsLoginModalOpen] = useState(false);
 
   const verifyAbortRef = useRef(null);
@@ -90,59 +89,54 @@ export default function App() {
     };
   }, []);
 
-  // Load session from localStorage on mount & validate with /auth/me
+  // Restore cached profile for fast paint & validate HttpOnly cookie session via /auth/me
   useEffect(() => {
     const controller = new AbortController();
     const params = new URLSearchParams(window.location.search);
     const promptLogin = params.get('promptLogin');
 
+    // Clean up legacy localStorage JWT if present from older builds
+    localStorage.removeItem('medverify_token');
     const savedUser = localStorage.getItem('medverify_user');
-    const savedToken = localStorage.getItem('medverify_token');
 
     let isUserLoggedIn = false;
 
-    if (savedUser && savedToken) {
+    if (savedUser) {
       try {
         const parsedUser = JSON.parse(savedUser);
         setUser(parsedUser);
-        setToken(savedToken);
         isUserLoggedIn = true;
-
-        fetch(`${API_BASE}/auth/me`, {
-          headers: { Authorization: `Bearer ${savedToken}` },
-          signal: controller.signal,
-        })
-          .then(async (res) => {
-            const data = await parseJsonSafe(res);
-            if (!res.ok) {
-              if (res.status === 401 || res.status === 404) {
-                setUser(null);
-                setToken(null);
-                localStorage.removeItem('medverify_user');
-                localStorage.removeItem('medverify_token');
-                if (location.pathname === '/history') {
-                  setIsLoginModalOpen(true);
-                }
-              }
-              throw new Error(data.error || `Failed to sync profile (${res.status})`);
-            }
-            if (data.success && data.user) {
-              setUser(data.user);
-              localStorage.setItem('medverify_user', JSON.stringify(data.user));
-            }
-          })
-          .catch((err) => {
-            if (err.name !== 'AbortError') {
-              console.error('Failed to sync profile:', err);
-            }
-          });
       } catch {
         localStorage.removeItem('medverify_user');
-        localStorage.removeItem('medverify_token');
-        setUser(null);
-        setToken(null);
       }
     }
+
+    fetch(`${API_BASE}/auth/me`, {
+      credentials: 'include',
+      signal: controller.signal,
+    })
+      .then(async (res) => {
+        if (!res.ok) {
+          if (res.status === 401 || res.status === 404) {
+            setUser(null);
+            localStorage.removeItem('medverify_user');
+            if (location.pathname === '/history') {
+              setIsLoginModalOpen(true);
+            }
+          }
+          return;
+        }
+        const data = await parseJsonSafe(res);
+        if (data.success && data.user) {
+          setUser(data.user);
+          localStorage.setItem('medverify_user', JSON.stringify(data.user));
+        }
+      })
+      .catch((err) => {
+        if (err.name !== 'AbortError') {
+          console.error('Failed to sync profile:', err);
+        }
+      });
 
     if (promptLogin === 'true' || (location.pathname === '/history' && !isUserLoggedIn)) {
       setIsLoginModalOpen(true);
@@ -155,16 +149,17 @@ export default function App() {
     };
   }, []);
 
-  const autoSaveTurnReport = async (turnId, reportData, sessionToken) => {
+  const autoSaveTurnReport = async (turnId, reportData) => {
     setTurns((prev) =>
       prev.map((t) => (t.id === turnId ? { ...t, isSaving: true } : t))
     );
     try {
       const res = await fetch(`${API_BASE}/history`, {
         method: 'POST',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${sessionToken}`,
+          'Idempotency-Key': `turn-${turnId}`,
         },
         body: JSON.stringify({ report: reportData }),
       });
@@ -204,16 +199,15 @@ export default function App() {
     }
   };
 
-  const handleLoginSuccess = async (userData, sessionToken) => {
+  const handleLoginSuccess = async (userData) => {
     setUser(userData);
-    setToken(sessionToken);
     localStorage.setItem('medverify_user', JSON.stringify(userData));
-    localStorage.setItem('medverify_token', sessionToken);
+    localStorage.removeItem('medverify_token');
     setIsLoginModalOpen(false);
 
     const latestUnsaved = [...turns].reverse().find((t) => t.result && !t.isSaved);
     if (latestUnsaved) {
-      await autoSaveTurnReport(latestUnsaved.id, latestUnsaved.result, sessionToken);
+      await autoSaveTurnReport(latestUnsaved.id, latestUnsaved.result);
     }
   };
 
@@ -225,8 +219,11 @@ export default function App() {
     if (verifyAbortRef.current) {
       verifyAbortRef.current.abort();
     }
+    fetch(`${API_BASE}/auth/logout`, {
+      method: 'POST',
+      credentials: 'include',
+    }).catch(() => {});
     setUser(null);
-    setToken(null);
     setTurns([]);
     localStorage.removeItem('medverify_user');
     localStorage.removeItem('medverify_token');
@@ -298,8 +295,8 @@ export default function App() {
         prev.map((t) => (t.id === turnId ? { ...t, isLoading: false, result: data } : t))
       );
 
-      if (token) {
-        await autoSaveTurnReport(turnId, data, token);
+      if (user) {
+        await autoSaveTurnReport(turnId, data);
       }
     } catch (err) {
       const msg =
@@ -381,7 +378,7 @@ export default function App() {
 
       <Sidebar
         user={user}
-        token={token}
+        isAuthenticated={Boolean(user)}
         theme={theme}
         onToggleTheme={toggleTheme}
         onSignInClick={() => setIsLoginModalOpen(true)}
@@ -409,9 +406,9 @@ export default function App() {
             <Route
               path="/history"
               element={
-                token ? (
+                user ? (
                   <Dashboard
-                    userToken={token}
+                    isAuthenticated={Boolean(user)}
                     onSelectReport={handleSelectReport}
                     onNavigateToVerify={handleNavigateToVerify}
                   />
@@ -521,12 +518,12 @@ export default function App() {
                           {!turn.isLoading && turn.result && (
                             <ResultCard
                               result={turn.result}
-                              isAuthenticated={Boolean(token)}
+                              isAuthenticated={Boolean(user)}
                               isSaved={turn.isSaved}
                               isSaving={turn.isSaving}
                               onSave={() => {
-                                if (token && turn.result && !turn.isSaved && !turn.isSaving) {
-                                  autoSaveTurnReport(turn.id, turn.result, token);
+                                if (user && turn.result && !turn.isSaved && !turn.isSaving) {
+                                  autoSaveTurnReport(turn.id, turn.result);
                                 }
                               }}
                               onSignInRequired={() => setIsLoginModalOpen(true)}
