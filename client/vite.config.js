@@ -17,6 +17,14 @@ export default defineConfig({
     rollupOptions: {
       input: {
         main: resolve(__dirname, 'index.html')
+      },
+      output: {
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return undefined;
+          if (id.includes('gsap')) return 'gsap';
+          if (id.includes('react-router') || id.includes('react-dom') || id.includes('/react/')) return 'react';
+          return undefined;
+        }
       }
     }
   }
