@@ -23,7 +23,7 @@ connectDB().catch((err) => {
 const app = express();
 const PORT = process.env.PORT || 5000;
 
-// Trust first reverse proxy (Vercel, AWS ALB, Nginx) for accurate rate-limit IPs
+// Trust first reverse proxy (AWS ALB, Nginx) for accurate rate-limit IPs
 app.set('trust proxy', 1);
 app.disable('x-powered-by');
 
@@ -31,7 +31,7 @@ app.disable('x-powered-by');
 app.use(securityHeaders);
 app.use(telemetryMiddleware);
 
-// Build allowed CORS origins from ALLOWED_ORIGINS, Vercel deployment host, or dev defaults
+// Build allowed CORS origins from ALLOWED_ORIGINS or dev defaults
 function buildAllowedOrigins() {
   const origins = new Set();
 
@@ -41,13 +41,6 @@ function buildAllowedOrigins() {
       .map(o => o.trim().replace(/\/+$/, ''))
       .filter(Boolean)
       .forEach(o => origins.add(o));
-  }
-
-  if (process.env.VERCEL_URL) {
-    origins.add(`https://${process.env.VERCEL_URL.replace(/^https?:\/\//, '').replace(/\/+$/, '')}`);
-  }
-  if (process.env.VERCEL_PROJECT_PRODUCTION_URL) {
-    origins.add(`https://${process.env.VERCEL_PROJECT_PRODUCTION_URL.replace(/^https?:\/\//, '').replace(/\/+$/, '')}`);
   }
 
   if (origins.size === 0 && process.env.NODE_ENV !== 'production') {

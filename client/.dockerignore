@@ -47,7 +47,6 @@ README.md
 
 # Misc
 *.pem
-.vercel
 
 # Source maps (not needed in production)
 *.map

@@ -235,7 +235,6 @@ Optional live integration scripts (requiring real API keys or a running local se
 
 ```text
 MedTech/
-├── api/                          # Vercel serverless entrypoint
 ├── client/                       # React + Vite Frontend
 │   ├── public/                   # aditya.jpg, favicon.svg & service-worker purge script
 │   ├── src/
@@ -277,13 +276,12 @@ MedTech/
 │   ├── utils/                    # Circuit breaker, ZDR PHI scrubber
 │   ├── Dockerfile                # Multi-stage Node 20 production image
 │   └── package.json
-├── .github/workflows/            # GitHub Actions CI/CD (deploy.yml)
+├── .github/workflows/            # GitHub Actions CI/CD (ci.yml, deploy.yml)
 ├── DESIGN.md                     # Frosted Atmospheric UI design tokens
 ├── TODO.md                       # Architecture & UI milestone checklist
 ├── docker-compose.yml            # Local PostgreSQL + server + client stack
-├── hosting_guide.md              # Vercel + PostgreSQL deployment guide
-├── start.bat                     # Windows Docker startup script
-└── vercel.json                   # Vercel build & SPA/API rewrites
+├── hosting_guide.md              # PostgreSQL, Google OAuth & AWS hosting guide
+└── start.bat                     # Windows Docker startup script
 ```
 
 ---

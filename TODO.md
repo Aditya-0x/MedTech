@@ -46,7 +46,7 @@
 - [x] Docker Compose & `start.bat` (healthy DB dependency, `env_file` preservation, Prisma schema sync)
 - [x] GitHub Actions CI/CD (OIDC, Buildx ARM64 builds, single-line image tag output, CDK deploy, S3/CloudFront deploy, smoke tests)
 - [x] Offline deterministic `node:test` unit suite (`server/tests/unit.test.js`) and cleaned up `server/tests/*.js` scripts
-- [x] Updated `vercel.json`, `hosting_guide.md`, `README.md`, and `TODO.md`
+- [x] Removed Vercel serverless deployment config (`vercel.json`, `api/index.js`, root `package.json`); AWS CDK + GitHub Actions is the sole deployment target
 
 ## Phase 5: 2026 Atmospheric UI Overhaul & Conversational UX ✅ COMPLETE
 - [x] Abstract geometric SVG collapsible navigation rail (`Sidebar.jsx`, `SidebarIcons.jsx`) & borderless layout
@@ -72,9 +72,8 @@
 - [ ] CloudWatch Alarms + SNS alerting
 
 ## Remaining Tasks
-1. **Set up GitHub OIDC provider** in AWS IAM for GitHub Actions (when deploying to AWS)
-2. **Start PostgreSQL / commit initial Prisma migrations** for fresh `prisma migrate deploy` environments
-3. **Configure custom domain** in Route53 + ACM (`-c certificateArn=...`)
-4. **Add WAF rules** for additional protection
-5. **Configure monitoring alerts** (CloudWatch Alarms + SNS)
-6. **Review remaining `nodemailer` major-version advisory** (`11.x` breaking change) when upgrading email transport
+1. **Start PostgreSQL / commit initial Prisma migrations** for fresh `prisma migrate deploy` environments
+2. **Configure custom domain** in Route53 + ACM (`-c certificateArn=...`)
+3. **Add WAF rules** for additional protection
+4. **Configure monitoring alerts** (CloudWatch Alarms + SNS)
+5. **Review remaining `nodemailer` major-version advisory** (`11.x` breaking change) when upgrading email transport
