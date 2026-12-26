@@ -51,6 +51,9 @@ function verifyOtpHash(emailKey, otpCode, storedHash) {
 }
 
 // Generate our own JWT for session
+const SESSION_COOKIE_NAME = 'mv_token';
+const SESSION_MAX_AGE_SECONDS = 7 * 24 * 60 * 60;
+
 const generateToken = (user) => {
   return jwt.sign(
     { id: user.id, email: user.email, name: user.name, picture: user.picture, points: user.points },
@@ -58,6 +61,47 @@ const generateToken = (user) => {
     { algorithm: 'HS256', expiresIn: '7d' }
   );
 };
+
+function setSessionCookie(res, token) {
+  const parts = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'HttpOnly',
+    'SameSite=Lax',
+    'Path=/',
+    `Max-Age=${SESSION_MAX_AGE_SECONDS}`,
+  ];
+  if (process.env.NODE_ENV === 'production') {
+    parts.push('Secure');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function clearSessionCookie(res) {
+  const parts = [
+    `${SESSION_COOKIE_NAME}=`,
+    'HttpOnly',
+    'SameSite=Lax',
+    'Path=/',
+    'Max-Age=0',
+  ];
+  if (process.env.NODE_ENV === 'production') {
+    parts.push('Secure');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function readCookieToken(cookieHeader) {
+  if (!cookieHeader || typeof cookieHeader !== 'string') return '';
+  for (const pair of cookieHeader.split(';')) {
+    const idx = pair.indexOf('=');
+    if (idx === -1) continue;
+    const key = pair.slice(0, idx).trim();
+    if (key === SESSION_COOKIE_NAME) {
+      return decodeURIComponent(pair.slice(idx + 1).trim());
+    }
+  }
+  return '';
+}
 
 /**
  * POST /api/auth/register
@@ -147,6 +191,7 @@ router.post('/auth/register', async (req, res) => {
       .catch(err => console.error('Welcome email failed:', err.message));
 
     const token = generateToken(user);
+    setSessionCookie(res, token);
 
     res.status(201).json({
       success: true,
@@ -232,6 +277,7 @@ router.post('/auth/login', async (req, res) => {
     }
 
     const token = generateToken(user);
+    setSessionCookie(res, token);
 
     res.json({
       success: true,
@@ -508,6 +554,7 @@ router.post('/auth/verify-otp', async (req, res) => {
     }
 
     const token = generateToken(user);
+    setSessionCookie(res, token);
     res.json({
       success: true,
       token,
@@ -693,6 +740,7 @@ router.post('/auth/google', async (req, res) => {
     }
 
     const token = generateToken(user);
+    setSessionCookie(res, token);
     res.json({
       success: true,
       token,
@@ -726,15 +774,12 @@ router.post('/auth/google', async (req, res) => {
  */
 const authenticateToken = async (req, res, next) => {
   const authHeader = req.headers.authorization;
-  if (!authHeader || typeof authHeader !== 'string' || !authHeader.startsWith('Bearer ')) {
-    return res.status(401).json({
-      success: false,
-      error: 'Access denied. No token provided.',
-      code: 'NO_TOKEN'
-    });
+  let token = '';
+  if (authHeader && typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+    token = authHeader.slice(7).trim();
+  } else {
+    token = readCookieToken(req.headers.cookie);
   }
-
-  const token = authHeader.slice(7).trim();
   if (!token) {
     return res.status(401).json({
       success: false,
@@ -796,6 +841,15 @@ const authenticateToken = async (req, res, next) => {
     });
   }
 };
+
+/**
+ * POST /api/auth/logout
+ * Clears the HttpOnly session cookie
+ */
+router.post('/auth/logout', (req, res) => {
+  clearSessionCookie(res);
+  res.json({ success: true, message: 'Signed out' });
+});
 
 /**
  * GET /api/auth/me

@@ -207,6 +207,7 @@ npx cdk deploy -c env=staging -c account=<ACCOUNT_ID> -c region=us-east-1
 *   **Security Headers & CSP:** Express (`middleware/securityHeaders.js`) and Nginx (`client/nginx.conf`) set `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`, and Content Security Policy.
 *   **Rate Limiting & Circuit Breakers:** Express rate limiters (`100 req/15min` API, `10 req/15min` auth) and per-service circuit breakers protect against upstream failures.
 *   **Production Error Masking:** ECS tasks run with `NODE_ENV=production` across both `staging` and `prod` to avoid leaking internal error details.
+*   **Hardened Sessions, Tracing & Caching:** Issues `HttpOnly` `SameSite=Lax` session cookies alongside Bearer JWT (`POST /api/auth/logout` clears them), enforces a `2 MB` JSON body cap, propagates `X-Request-Id` with structured JSON request logs, exposes live `p50`/`p95` route latency in `GET /health`, supports `Idempotency-Key` + pagination (`?page=&limit=`) on `/api/history`, caches reverse-geocoded locations via a Redis-compatible TTL/LRU cache (`utils/ttlCache.js`), shuts down gracefully on `SIGTERM`/`SIGINT`, and renders Dashboard skeleton loaders with debounced search.
 
 ---
 

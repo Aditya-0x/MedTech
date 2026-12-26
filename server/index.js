@@ -10,6 +10,8 @@ const historyRouter = require('./routes/history');
 const genericRouter = require('./routes/generic');
 const securityHeaders = require('./middleware/securityHeaders');
 const { getCircuitBreakerHealth } = require('./utils/circuitBreaker');
+const { telemetryMiddleware, getLatencyMetrics } = require('./utils/telemetry');
+const { disconnectPrisma } = require('./prisma/client');
 
 // Connect to PostgreSQL asynchronously on startup
 connectDB().catch((err) => {
@@ -23,8 +25,9 @@ const PORT = process.env.PORT || 5000;
 app.set('trust proxy', 1);
 app.disable('x-powered-by');
 
-// Security headers & dynamic CSP
+// Security headers, dynamic CSP & structured request telemetry/tracing
 app.use(securityHeaders);
+app.use(telemetryMiddleware);
 
 // Build allowed CORS origins from ALLOWED_ORIGINS, Vercel deployment host, or dev defaults
 function buildAllowedOrigins() {
@@ -71,14 +74,15 @@ app.use(cors((req, callback) => {
       origin: true,
       credentials: true,
       methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-      allowedHeaders: ['Content-Type', 'Authorization']
+      allowedHeaders: ['Content-Type', 'Authorization', 'Idempotency-Key', 'X-Request-Id'],
+      exposedHeaders: ['X-Request-Id']
     });
   }
 
   return callback(new Error('Not allowed by CORS'));
 }));
 
-app.use(express.json({ limit: '50mb' }));
+app.use(express.json({ limit: '2mb' }));
 
 // Rate limiting
 const apiLimiter = rateLimit({
@@ -131,6 +135,9 @@ app.get('/health', async (req, res) => {
     dependencies: {
       database: dbHealth,
       circuitBreakers: circuitBreakerHealth
+    },
+    metrics: {
+      latency: getLatencyMetrics()
     }
   });
 });
@@ -149,6 +156,7 @@ app.get('/api', (req, res) => {
         sendOtp: 'POST /api/auth/send-otp',
         verifyOtp: 'POST /api/auth/verify-otp',
         google: 'POST /api/auth/google',
+        logout: 'POST /api/auth/logout',
         me: 'GET /api/auth/me'
       },
       history: {
@@ -250,10 +258,24 @@ app.use((err, req, res, next) => {
 
 // Only listen if executed directly (not when imported as a serverless module)
 if (require.main === module) {
-  app.listen(PORT, () => {
+  const server = app.listen(PORT, () => {
     console.log(`\n🏥 Med-Verify API Server running on http://localhost:${PORT}`);
     console.log(`📡 Health check: http://localhost:${PORT}/health\n`);
   });
+
+  server.requestTimeout = 120_000;
+  server.headersTimeout = 65_000;
+
+  const shutdown = (signal) => {
+    console.log(JSON.stringify({ level: 'info', ts: new Date().toISOString(), event: 'shutdown', signal }));
+    server.close(async () => {
+      try { await disconnectPrisma(); } catch {}
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(1), 10_000).unref();
+  };
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
 // Export for serverless deployment

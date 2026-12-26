@@ -748,4 +748,68 @@ test.describe('Full App & Auth/History Route Smoke Checks', () => {
     const delMissingRes = await fetch(`${baseUrl}/api/history/missing-id`, { method: 'DELETE', headers });
     assert.equal(delMissingRes.status, 404);
   });
+
+  test('supports X-Request-Id tracing, p95 metrics, pagination, idempotency keys, and HttpOnly cookie auth', async () => {
+    const { TtlCache } = require('../utils/ttlCache');
+    const cache = new TtlCache({ maxEntries: 2, defaultTtlMs: 10000 });
+    cache.set('a', 1);
+    cache.set('b', 2);
+    assert.equal(cache.get('a'), 1); // refreshes 'a'
+    cache.set('c', 3); // evicts 'b'
+    assert.equal(cache.get('b'), undefined);
+    assert.equal(cache.get('a'), 1);
+
+    // X-Request-Id forwarded & echoed, /health exposes latency p50/p95
+    const healthRes = await fetch(`${baseUrl}/health`, {
+      headers: { 'X-Request-Id': 'trace-test-123' },
+    });
+    assert.equal(healthRes.headers.get('x-request-id'), 'trace-test-123');
+    const healthData = await healthRes.json();
+    assert.ok(healthData.metrics && typeof healthData.metrics.latency === 'object');
+
+    // Cookie auth works on /api/auth/me and /api/auth/logout clears cookie
+    const jwt = require('jsonwebtoken');
+    const token = jwt.sign(
+      { id: 'user-1', email: 'clinician@medverify.test', name: 'Dr. Test' },
+      process.env.JWT_SECRET,
+      { algorithm: 'HS256', expiresIn: '1h' }
+    );
+    const cookieRes = await fetch(`${baseUrl}/api/auth/me`, {
+      headers: { Cookie: `mv_token=${encodeURIComponent(token)}` },
+    });
+    assert.equal(cookieRes.status, 200);
+
+    const logoutRes = await fetch(`${baseUrl}/api/auth/logout`, { method: 'POST' });
+    assert.equal(logoutRes.status, 200);
+    assert.ok((logoutRes.headers.get('set-cookie') || '').includes('Max-Age=0'));
+
+    // Idempotency-Key replays response without duplicate save
+    const authHeaders = {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+      'Idempotency-Key': 'save-once-key-1',
+    };
+    const body = JSON.stringify({
+      report: {
+        claim: 'Vitamin D supports bone mineralization',
+        verdict: { verdict: 'TRUE', confidence: 92 },
+        sources: [],
+      },
+    });
+    const first = await (await fetch(`${baseUrl}/api/history`, { method: 'POST', headers: authHeaders, body })).json();
+    const second = await (await fetch(`${baseUrl}/api/history`, { method: 'POST', headers: authHeaders, body })).json();
+    assert.equal(first.success, true);
+    assert.equal(second.idempotentReplay, true);
+    assert.equal(second.report.id, first.report.id);
+
+    // Paginated GET /api/history
+    const pageRes = await fetch(`${baseUrl}/api/history?page=1&limit=5`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(pageRes.status, 200);
+    const pageData = await pageRes.json();
+    assert.equal(pageData.pagination.page, 1);
+    assert.equal(pageData.pagination.limit, 5);
+    assert.ok(pageData.pagination.total >= 1);
+  });
 });

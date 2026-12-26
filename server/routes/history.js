@@ -3,14 +3,22 @@ const router = express.Router();
 const { prisma } = require('../prisma/client');
 const { ensureDbConnected } = require('../config/db');
 const { authenticateToken } = require('./auth');
+const { TtlCache } = require('../utils/ttlCache');
+
+const idempotencyCache = new TtlCache({ maxEntries: 500, defaultTtlMs: 10 * 60 * 1000 });
 
 /**
- * GET /api/history
- * Returns the logged-in user's verification history
+ * GET /api/history?page=1&limit=20
+ * Returns paginated verification history for the logged-in user
  */
 router.get('/history', authenticateToken, async (req, res) => {
   try {
     const userId = req.user.id;
+    const rawLimit = Number.parseInt(req.query.limit, 10);
+    const rawPage = Number.parseInt(req.query.page, 10);
+    const limit = Number.isFinite(rawLimit) ? Math.min(50, Math.max(1, rawLimit)) : 20;
+    const page = Number.isFinite(rawPage) && rawPage > 0 ? rawPage : 1;
+    const skip = (page - 1) * limit;
 
     const dbOnline = await ensureDbConnected();
     if (!dbOnline) {
@@ -21,11 +29,20 @@ router.get('/history', authenticateToken, async (req, res) => {
       });
     }
 
-    const history = await prisma.history.findMany({
-      where: { userId },
-      orderBy: { savedAt: 'desc' },
-      take: 50
-    });
+    const [history, total] = await Promise.all([
+      prisma.history.findMany({
+        where: { userId },
+        orderBy: { savedAt: 'desc' },
+        skip,
+        take: limit
+      }),
+      typeof prisma.history.count === 'function'
+        ? prisma.history.count({ where: { userId } })
+        : Promise.resolve(0)
+    ]);
+
+    const resolvedTotal = total || history.length;
+    const totalPages = Math.max(1, Math.ceil(resolvedTotal / limit));
 
     const formattedHistory = history.map(item => ({
       id: item.id,
@@ -37,7 +54,17 @@ router.get('/history', authenticateToken, async (req, res) => {
       savedAt: item.savedAt
     }));
 
-    res.json({ success: true, history: formattedHistory });
+    res.json({
+      success: true,
+      history: formattedHistory,
+      pagination: {
+        page,
+        limit,
+        total: resolvedTotal,
+        totalPages,
+        hasMore: page < totalPages
+      }
+    });
   } catch (err) {
     console.error('❌ Error fetching history:', err.message);
     res.status(500).json({
@@ -55,6 +82,17 @@ router.get('/history', authenticateToken, async (req, res) => {
 router.post('/history', authenticateToken, async (req, res) => {
   try {
     const userId = req.user.id;
+    const rawIdemKey = req.headers['idempotency-key'];
+    const idemKey =
+      typeof rawIdemKey === 'string' && rawIdemKey.trim().length > 0 && rawIdemKey.trim().length <= 128
+        ? `${userId}:${rawIdemKey.trim()}`
+        : null;
+    if (idemKey) {
+      const cached = idempotencyCache.get(idemKey);
+      if (cached) {
+        return res.json({ ...cached, idempotentReplay: true });
+      }
+    }
     const { report } = req.body || {};
 
     if (!report || typeof report !== 'object' || Array.isArray(report)) {
@@ -163,7 +201,7 @@ router.post('/history', authenticateToken, async (req, res) => {
       };
     });
 
-    res.json({
+    const responsePayload = {
       success: true,
       report: {
         id: savedReport.id,
@@ -176,7 +214,11 @@ router.post('/history', authenticateToken, async (req, res) => {
       },
       pointsAwarded,
       newTotalPoints
-    });
+    };
+    if (idemKey) {
+      idempotencyCache.set(idemKey, responsePayload);
+    }
+    res.json(responsePayload);
   } catch (err) {
     console.error('❌ Error saving history:', err.message);
     res.status(500).json({
