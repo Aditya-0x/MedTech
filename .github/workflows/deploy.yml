@@ -134,6 +134,7 @@ jobs:
   deploy-infrastructure:
     name: Deploy Infrastructure
     needs: [build-server]
+    if: ${{ !cancelled() && needs.build-server.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -175,6 +176,7 @@ jobs:
   deploy-server:
     name: Deploy Server Service
     needs: [deploy-infrastructure, build-server]
+    if: ${{ !cancelled() && needs.deploy-infrastructure.result == 'success' && needs.build-server.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -217,6 +219,7 @@ jobs:
   deploy-client:
     name: Deploy Client
     needs: [deploy-infrastructure]
+    if: ${{ !cancelled() && needs.deploy-infrastructure.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -303,6 +306,7 @@ jobs:
   smoke-tests:
     name: Smoke Tests
     needs: [deploy-server, deploy-client]
+    if: ${{ !cancelled() && needs.deploy-server.result == 'success' && needs.deploy-client.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - name: Configure AWS credentials
