@@ -93,7 +93,7 @@ const sendOtpEmail = async (userEmail, otpCode) => {
   const mailOptions = {
     from: `"Med-Verify Pro Secure" <${process.env.SMTP_USER}>`,
     to: sanitizeHeader(userEmail),
-    subject: `Your Med-Verify Pro Security Code: ${sanitizeHeader(otpCode)} 🔐`,
+    subject: 'Your Med-Verify Pro Verification Code',
     html: `
       <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; color: #333; line-height: 1.6; border: 1px solid #e0e0e0; border-radius: 8px; padding: 24px; background-color: #fcfcfc;">
         <h2 style="color: #00bfa6; margin-top: 0;">Med-Verify Pro Verification Code</h2>

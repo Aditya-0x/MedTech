@@ -5,7 +5,7 @@ const cors = require('cors');
 const rateLimit = require('express-rate-limit');
 const { connectDB, checkDbHealth } = require('./config/db');
 const verifyRouter = require('./routes/verify');
-const { router: authRouter, authenticateToken, requireRole } = require('./routes/auth');
+const { router: authRouter, authenticateToken, requireRole, cleanupExpiredOtps } = require('./routes/auth');
 const historyRouter = require('./routes/history');
 const genericRouter = require('./routes/generic');
 const securityHeaders = require('./middleware/securityHeaders');
@@ -13,6 +13,7 @@ const { getCircuitBreakerHealth } = require('./utils/circuitBreaker');
 const { telemetryMiddleware, getLatencyMetrics } = require('./utils/telemetry');
 const { jobQueue } = require('./utils/jobQueue');
 const { getHashAlgorithm } = require('./utils/passwordHash');
+const { writeAuditLog } = require('./utils/auditLog');
 const { disconnectPrisma } = require('./prisma/client');
 
 // Connect to PostgreSQL asynchronously on startup
@@ -23,8 +24,12 @@ connectDB().catch((err) => {
 const app = express();
 const PORT = process.env.PORT || 5000;
 
-// Trust first reverse proxy (AWS ALB, Nginx) for accurate rate-limit IPs
-app.set('trust proxy', 1);
+// Trust configured reverse proxy hops (e.g. 1 for ALB/Nginx, 2 for CloudFront -> ALB)
+const parsedTrustProxy = Number.parseInt(process.env.TRUST_PROXY_HOPS || '1', 10);
+const trustProxyHops = Number.isFinite(parsedTrustProxy) && parsedTrustProxy >= 0 && parsedTrustProxy <= 10
+  ? parsedTrustProxy
+  : 1;
+app.set('trust proxy', trustProxyHops);
 app.disable('x-powered-by');
 
 // Security headers, dynamic CSP & structured request telemetry/tracing
@@ -140,6 +145,12 @@ app.get('/health', async (req, res) => {
 
 // Admin-only RBAC operational metrics endpoint
 app.get('/api/admin/metrics', authenticateToken, requireRole('ADMIN'), (req, res) => {
+  writeAuditLog({
+    userId: req.user.id,
+    action: 'admin.metrics_view',
+    resource: 'admin',
+    req,
+  }).catch(() => {});
   res.json({
     success: true,
     metrics: {
@@ -277,8 +288,15 @@ if (require.main === module) {
   server.requestTimeout = 120_000;
   server.headersTimeout = 65_000;
 
+  // Hourly sweep of expired OTP rows to prevent unbounded table growth
+  const otpCleanupTimer = setInterval(() => {
+    cleanupExpiredOtps().catch(() => {});
+  }, 60 * 60 * 1000);
+  otpCleanupTimer.unref?.();
+
   const shutdown = (signal) => {
     console.log(JSON.stringify({ level: 'info', ts: new Date().toISOString(), event: 'shutdown', signal }));
+    clearInterval(otpCleanupTimer);
     server.close(async () => {
       try { await disconnectPrisma(); } catch {}
       process.exit(0);

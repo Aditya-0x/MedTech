@@ -13,6 +13,7 @@ import {
   TruMedsIcon,
   UserNodeIcon,
 } from './SidebarIcons';
+import Tooltip from './Tooltip';
 
 const NAV_ITEMS = [
   { id: 'claims', path: '/', Icon: ClaimsIcon, label: 'Verify Claims', shortLabel: 'Claims' },
@@ -34,6 +35,7 @@ export default function Sidebar({
   onSelectReport,
   isExpanded,
   onToggleExpand,
+  onOpenCommandPalette,
 }) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [recentReports, setRecentReports] = useState([]);
@@ -129,35 +131,55 @@ export default function Sidebar({
     );
 
     if (item.requiresAuth && !user) {
-      return (
+      const btn = (
         <button
-          key={item.id}
+          key={expanded ? item.id : undefined}
           type="button"
           onClick={() => {
             setMobileOpen(false);
             onSignInClick();
           }}
-          title={expanded ? undefined : `${item.shortLabel} (Sign In)`}
           aria-label={item.label}
           className={baseClasses}
         >
           {content}
         </button>
       );
+
+      if (!expanded) {
+        return (
+          <div key={item.id} className="flex justify-center">
+            <Tooltip content={`${item.shortLabel} (Sign In)`} position="right">
+              {btn}
+            </Tooltip>
+          </div>
+        );
+      }
+      return btn;
     }
 
-    return (
+    const link = (
       <Link
-        key={item.id}
+        key={expanded ? item.id : undefined}
         to={item.path}
         onClick={() => handleNavClick(item)}
-        title={expanded ? undefined : item.shortLabel}
         aria-label={item.label}
         className={baseClasses}
       >
         {content}
       </Link>
     );
+
+    if (!expanded) {
+      return (
+        <div key={item.id} className="flex justify-center">
+          <Tooltip content={item.shortLabel} position="right">
+            {link}
+          </Tooltip>
+        </div>
+      );
+    }
+    return link;
   };
 
   const renderSidebarBody = (expanded, isMobile = false) => (
@@ -169,19 +191,20 @@ export default function Sidebar({
         }`}
       >
         {!expanded && !isMobile ? (
-          <button
-            type="button"
-            id="expand-sidebar-btn"
-            onClick={() => {
-              if (!isExpanded) onToggleExpand();
-            }}
-            title="Expand sidebar"
-            aria-label="Expand sidebar"
-            aria-expanded={false}
-            className="w-10 h-10 rounded-2xl bg-gradient-to-br from-primary/15 via-primary/8 to-primary-fixed/20 dark:from-primary-fixed/15 dark:via-primary/10 dark:to-transparent border border-primary/25 dark:border-primary-fixed/25 text-primary dark:text-primary-fixed flex items-center justify-center shrink-0 hover:scale-105 hover:shadow-[0_4px_16px_rgba(0,107,88,0.18)] transition-all duration-200 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
-          >
-            <BrandVerifyIcon className="w-[21px] h-[21px]" />
-          </button>
+          <Tooltip content="Expand sidebar" position="right">
+            <button
+              type="button"
+              id="expand-sidebar-btn"
+              onClick={() => {
+                if (!isExpanded) onToggleExpand();
+              }}
+              aria-label="Expand sidebar"
+              aria-expanded={false}
+              className="w-10 h-10 rounded-2xl bg-gradient-to-br from-primary/15 via-primary/8 to-primary-fixed/20 dark:from-primary-fixed/15 dark:via-primary/10 dark:to-transparent border border-primary/25 dark:border-primary-fixed/25 text-primary dark:text-primary-fixed flex items-center justify-center shrink-0 hover:scale-105 hover:shadow-[0_4px_16px_rgba(0,107,88,0.18)] transition-all duration-200 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+            >
+              <BrandVerifyIcon className="w-[21px] h-[21px]" />
+            </button>
+          </Tooltip>
         ) : (
           <>
             <Link
@@ -202,29 +225,30 @@ export default function Sidebar({
               </span>
             </Link>
 
-            <button
-              type="button"
-              id={isMobile ? 'mobile-close-sidebar' : 'collapse-sidebar-btn'}
-              onClick={() => {
-                if (isMobile) {
-                  setMobileOpen(false);
-                } else if (isExpanded) {
-                  onToggleExpand();
-                }
-              }}
-              title={isMobile ? 'Close menu' : 'Collapse sidebar'}
-              aria-label={isMobile ? 'Close sidebar' : 'Collapse sidebar'}
-              aria-expanded={true}
-              className="w-8 h-8 rounded-xl text-on-surface-variant/70 dark:text-white/55 hover:text-on-surface dark:hover:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.07] flex items-center justify-center transition-colors cursor-pointer shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
-            >
-              {isMobile ? (
-                <svg viewBox="0 0 24 24" fill="none" className="w-4 h-4" aria-hidden="true">
-                  <path d="M6 6L18 18M18 6L6 18" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" />
-                </svg>
-              ) : (
-                <CollapsePanelIcon className="w-[18px] h-[18px]" />
-              )}
-            </button>
+            <Tooltip content={isMobile ? 'Close menu' : 'Collapse sidebar'} position={isMobile ? 'bottom' : 'right'}>
+              <button
+                type="button"
+                id={isMobile ? 'mobile-close-sidebar' : 'collapse-sidebar-btn'}
+                onClick={() => {
+                  if (isMobile) {
+                    setMobileOpen(false);
+                  } else if (isExpanded) {
+                    onToggleExpand();
+                  }
+                }}
+                aria-label={isMobile ? 'Close sidebar' : 'Collapse sidebar'}
+                aria-expanded={true}
+                className="w-8 h-8 rounded-xl text-on-surface-variant/70 dark:text-white/55 hover:text-on-surface dark:hover:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.07] flex items-center justify-center transition-colors cursor-pointer shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+              >
+                {isMobile ? (
+                  <svg viewBox="0 0 24 24" fill="none" className="w-4 h-4" aria-hidden="true">
+                    <path d="M6 6L18 18M18 6L6 18" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" />
+                  </svg>
+                ) : (
+                  <CollapsePanelIcon className="w-[18px] h-[18px]" />
+                )}
+              </button>
+            </Tooltip>
           </>
         )}
       </div>
@@ -322,85 +346,89 @@ export default function Sidebar({
               )}
             </div>
             {expanded && (
-              <button
-                type="button"
-                onClick={() => {
-                  setMobileOpen(false);
-                  onLogout();
-                }}
-                title="Log Out"
-                aria-label="Log Out"
-                className="text-on-surface-variant/65 hover:text-error p-1.5 rounded-xl hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition-colors cursor-pointer shrink-0"
-              >
-                <svg viewBox="0 0 24 24" fill="none" className="w-4 h-4" aria-hidden="true">
-                  <path
-                    d="M15.5 7.5V6.5C15.5 5.1 14.4 4 13 4H7C5.6 4 4.5 5.1 4.5 6.5V17.5C4.5 18.9 5.6 20 7 20H13C14.4 20 15.5 18.9 15.5 17.5V16.5"
-                    stroke="currentColor"
-                    strokeWidth="1.65"
-                    strokeLinecap="round"
-                  />
-                  <path
-                    d="M10.5 12H20M20 12L17.2 9.2M20 12L17.2 14.8"
-                    stroke="currentColor"
-                    strokeWidth="1.65"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                </svg>
-              </button>
+              <Tooltip content="Log Out" position="top">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileOpen(false);
+                    onLogout();
+                  }}
+                  aria-label="Log Out"
+                  className="text-on-surface-variant/65 hover:text-error p-1.5 rounded-xl hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition-colors cursor-pointer shrink-0"
+                >
+                  <svg viewBox="0 0 24 24" fill="none" className="w-4 h-4" aria-hidden="true">
+                    <path
+                      d="M15.5 7.5V6.5C15.5 5.1 14.4 4 13 4H7C5.6 4 4.5 5.1 4.5 6.5V17.5C4.5 18.9 5.6 20 7 20H13C14.4 20 15.5 18.9 15.5 17.5V16.5"
+                      stroke="currentColor"
+                      strokeWidth="1.65"
+                      strokeLinecap="round"
+                    />
+                    <path
+                      d="M10.5 12H20M20 12L17.2 9.2M20 12L17.2 14.8"
+                      stroke="currentColor"
+                      strokeWidth="1.65"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                </button>
+              </Tooltip>
             )}
           </div>
-        ) : (
+        ) : expanded ? (
           <button
             type="button"
             onClick={() => {
               setMobileOpen(false);
               onSignInClick();
             }}
-            title={expanded ? undefined : 'Sign In'}
             aria-label="Sign In"
-            className={`group flex items-center transition-all duration-200 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/35 ${
-              expanded
-                ? 'gap-3 rounded-2xl bg-white/85 dark:bg-white/[0.06] hover:bg-white dark:hover:bg-white/[0.1] border border-black/[0.07] dark:border-white/[0.09] px-3 py-2.5 w-full shadow-[0_2px_8px_rgba(0,0,0,0.04)]'
-                : 'w-10 h-10 rounded-xl justify-center mx-auto text-on-surface-variant/75 dark:text-white/65 hover:text-on-surface dark:hover:text-white hover:bg-black/[0.04] dark:hover:bg-white/[0.06]'
-            }`}
+            className="group flex items-center transition-all duration-200 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/35 gap-3 rounded-2xl bg-white/85 dark:bg-white/[0.06] hover:bg-white dark:hover:bg-white/[0.1] border border-black/[0.07] dark:border-white/[0.09] px-3 py-2.5 w-full shadow-[0_2px_8px_rgba(0,0,0,0.04)]"
           >
-            <span
-              className={`flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:scale-105 ${
-                expanded
-                  ? 'w-7 h-7 rounded-xl bg-primary/12 dark:bg-primary-fixed/15 text-primary dark:text-primary-fixed'
-                  : ''
-              }`}
-            >
+            <span className="flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:scale-105 w-7 h-7 rounded-xl bg-primary/12 dark:bg-primary-fixed/15 text-primary dark:text-primary-fixed">
               <UserNodeIcon className="w-[18px] h-[18px]" />
             </span>
-            {expanded && (
-              <>
-                <div className="flex-1 text-left leading-tight min-w-0">
-                  <div className="font-ui text-[13px] font-semibold tracking-[-0.015em] text-on-surface dark:text-white">
-                    Sign In
-                  </div>
-                  <div className="font-ui text-[11px] text-on-surface-variant/60 dark:text-white/45">
-                    Sync verified claims
-                  </div>
-                </div>
-                <svg
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  className="w-4 h-4 text-on-surface-variant/45 dark:text-white/35 group-hover:translate-x-0.5 transition-transform shrink-0"
-                  aria-hidden="true"
-                >
-                  <path
-                    d="M9.5 6.5L15 12L9.5 17.5"
-                    stroke="currentColor"
-                    strokeWidth="1.7"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                </svg>
-              </>
-            )}
+            <div className="flex-1 text-left leading-tight min-w-0">
+              <div className="font-ui text-[13px] font-semibold tracking-[-0.015em] text-on-surface dark:text-white">
+                Sign In
+              </div>
+              <div className="font-ui text-[11px] text-on-surface-variant/60 dark:text-white/45">
+                Sync verified claims
+              </div>
+            </div>
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              className="w-4 h-4 text-on-surface-variant/45 dark:text-white/35 group-hover:translate-x-0.5 transition-transform shrink-0"
+              aria-hidden="true"
+            >
+              <path
+                d="M9.5 6.5L15 12L9.5 17.5"
+                stroke="currentColor"
+                strokeWidth="1.7"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
           </button>
+        ) : (
+          <div className="flex justify-center">
+            <Tooltip content="Sign In" position="right">
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileOpen(false);
+                  onSignInClick();
+                }}
+                aria-label="Sign In"
+                className="group flex items-center transition-all duration-200 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/35 w-10 h-10 rounded-xl justify-center mx-auto text-on-surface-variant/75 dark:text-white/65 hover:text-on-surface dark:hover:text-white hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
+              >
+                <span className="flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:scale-105">
+                  <UserNodeIcon className="w-[18px] h-[18px]" />
+                </span>
+              </button>
+            </Tooltip>
+          </div>
         )}
       </div>
     </div>
@@ -448,15 +476,35 @@ export default function Sidebar({
 
       {/* Top-Right Minimal Floating Utility Corner */}
       <div className="fixed top-4 right-4 sm:right-6 z-30 flex items-center gap-2.5">
-        <button
-          type="button"
-          onClick={onToggleTheme}
-          title={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
-          aria-label={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
-          className="w-10 h-10 rounded-full bg-white/80 dark:bg-white/[0.06] backdrop-blur-xl border border-black/[0.08] dark:border-white/[0.1] text-on-surface-variant dark:text-white/75 hover:text-primary dark:hover:text-primary-fixed flex items-center justify-center transition-colors shadow-xs cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
-        >
-          <ThemeIcon isDark={theme === 'dark'} className="w-[18px] h-[18px]" />
-        </button>
+        {onOpenCommandPalette && (
+          <div className="hidden sm:inline-flex">
+            <Tooltip content="Command palette (Ctrl/Cmd + K)" position="bottom">
+              <button
+                type="button"
+                id="command-palette-trigger"
+                onClick={onOpenCommandPalette}
+                aria-label="Open command palette"
+                className="inline-flex items-center gap-2 px-3 h-10 rounded-full bg-white/80 dark:bg-white/[0.06] backdrop-blur-xl border border-black/[0.08] dark:border-white/[0.1] text-on-surface-variant dark:text-white/70 hover:text-primary dark:hover:text-primary-fixed font-ui text-xs font-medium transition-colors shadow-xs cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+              >
+                <span>Search</span>
+                <kbd className="px-1.5 py-0.5 rounded bg-black/[0.05] dark:bg-white/[0.09] text-[10px] font-semibold tracking-tight">
+                  Ctrl K
+                </kbd>
+              </button>
+            </Tooltip>
+          </div>
+        )}
+
+        <Tooltip content={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'} position="bottom-end">
+          <button
+            type="button"
+            onClick={onToggleTheme}
+            aria-label={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+            className="w-10 h-10 rounded-full bg-white/80 dark:bg-white/[0.06] backdrop-blur-xl border border-black/[0.08] dark:border-white/[0.1] text-on-surface-variant dark:text-white/75 hover:text-primary dark:hover:text-primary-fixed flex items-center justify-center transition-colors shadow-xs cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+          >
+            <ThemeIcon isDark={theme === 'dark'} className="w-[18px] h-[18px]" />
+          </button>
+        </Tooltip>
 
         {user && (
           <button

@@ -11,6 +11,34 @@ const zdrScrubber = require('../utils/zdrScrubber');
 const { withCircuitBreaker, circuitBreakers } = require('../utils/circuitBreaker');
 const { createImageUploadMiddleware } = require('../middleware/imageUpload');
 const { jobQueue } = require('../utils/jobQueue');
+const { authenticateToken } = require('./auth');
+const { writeAuditLog } = require('../utils/auditLog');
+
+const ASYNC_QUOTA_MAX = 10;
+const ASYNC_QUOTA_WINDOW_MS = 15 * 60 * 1000;
+const asyncJobQuota = new Map();
+
+function consumeAsyncQuota(userId) {
+  const now = Date.now();
+  if (asyncJobQuota.size > 1000) {
+    for (const [key, entry] of asyncJobQuota.entries()) {
+      if (now >= entry.resetAt) {
+        asyncJobQuota.delete(key);
+      }
+    }
+  }
+  const existing = asyncJobQuota.get(userId);
+  if (!existing || now >= existing.resetAt) {
+    asyncJobQuota.set(userId, { count: 1, resetAt: now + ASYNC_QUOTA_WINDOW_MS });
+    return { allowed: true, retryAfterSec: 0 };
+  }
+  if (existing.count >= ASYNC_QUOTA_MAX) {
+    const retryAfterSec = Math.max(1, Math.ceil((existing.resetAt - now) / 1000));
+    return { allowed: false, retryAfterSec };
+  }
+  existing.count += 1;
+  return { allowed: true, retryAfterSec: 0 };
+}
 
 const handleUpload = createImageUploadMiddleware(
   'Unsupported file format. Please upload a JPG, JPEG, PNG, WEBP, or GIF screenshot.'
@@ -231,31 +259,55 @@ router.post('/verify', handleUpload, async (req, res) => {
 });
 
 // Async background verification queue endpoint (heavy OCR / multi-source calls)
-router.post('/verify/async', async (req, res) => {
+router.post('/verify/async', authenticateToken, async (req, res) => {
+  const quota = consumeAsyncQuota(req.user.id);
+  if (!quota.allowed) {
+    res.set('Retry-After', String(quota.retryAfterSec));
+    return errorResponse(
+      res,
+      429,
+      'Async verification quota exceeded. Please try again later.',
+      'ASYNC_QUOTA_EXCEEDED'
+    );
+  }
   const rawClaim = typeof req.body?.claim === 'string' ? req.body.claim.trim() : '';
+  if (rawClaim.length > 5000) {
+    return errorResponse(res, 400, 'Claim must be 5,000 characters or fewer.', 'CLAIM_TOO_LONG');
+  }
   const scrubbed = zdrScrubber.scrub(rawClaim);
   if (!scrubbed || scrubbed.length < 10) {
     return errorResponse(res, 400, 'Please provide a claim of at least 10 characters.', 'CLAIM_TOO_SHORT');
   }
-  const jobId = jobQueue.enqueue('verify_claim', async () => {
-    const [whoData, healthfinderData, pubmedData, trialsData, fdaData] = await Promise.all([
-      withCircuitBreaker('who', () => queryWHOData(scrubbed)).catch(() => []),
-      withCircuitBreaker('healthfinder', () => getHealthRecommendations(scrubbed)).catch(() => []),
-      withCircuitBreaker('pubmed', () => searchPubMed(scrubbed)).catch(() => []),
-      withCircuitBreaker('clinicaltrials', () => searchClinicalTrials(scrubbed)).catch(() => []),
-      withCircuitBreaker('openfda', () => searchFdaAlerts(scrubbed)).catch(() => []),
-    ]);
-    const verdict = await withCircuitBreaker('gemini', () =>
-      factCheckClaim(scrubbed, whoData, healthfinderData, pubmedData, trialsData, fdaData)
-    );
-    return { claim: scrubbed.slice(0, 500), verdict };
-  });
+  const jobId = jobQueue.enqueue(
+    'verify_claim',
+    async () => {
+      const [whoData, healthfinderData, pubmedData, trialsData, fdaData] = await Promise.all([
+        withCircuitBreaker('who', () => queryWHOData(scrubbed)).catch(() => []),
+        withCircuitBreaker('healthfinder', () => getHealthRecommendations(scrubbed)).catch(() => []),
+        withCircuitBreaker('pubmed', () => searchPubMed(scrubbed)).catch(() => []),
+        withCircuitBreaker('clinicaltrials', () => searchClinicalTrials(scrubbed)).catch(() => []),
+        withCircuitBreaker('openfda', () => searchFdaAlerts(scrubbed)).catch(() => []),
+      ]);
+      const verdict = await withCircuitBreaker('gemini', () =>
+        factCheckClaim(scrubbed, whoData, healthfinderData, pubmedData, trialsData, fdaData)
+      );
+      return { claim: scrubbed.slice(0, 500), verdict };
+    },
+    { meta: { ownerId: req.user.id } }
+  );
+  writeAuditLog({
+    userId: req.user.id,
+    action: 'verify.async_enqueue',
+    resource: 'job',
+    resourceId: jobId,
+    metadata: { claimLength: scrubbed.length }
+  }).catch(() => {});
   return res.status(202).json({ success: true, jobId, status: 'queued' });
 });
 
-router.get('/jobs/:jobId', (req, res) => {
+router.get('/jobs/:jobId', authenticateToken, (req, res) => {
   const job = jobQueue.get(req.params.jobId);
-  if (!job) {
+  if (!job || (job.ownerId && job.ownerId !== req.user.id && req.user.role !== 'ADMIN')) {
     return errorResponse(res, 404, 'Job not found or expired.', 'JOB_NOT_FOUND');
   }
   return res.json({ success: true, job });

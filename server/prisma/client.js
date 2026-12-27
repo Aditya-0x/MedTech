@@ -32,19 +32,6 @@ if (!globalForPrisma.__prismaSignalHandlersRegistered) {
       console.error('Error disconnecting Prisma on beforeExit:', err.message);
     });
   });
-
-  const handleSignal = () => {
-    disconnectPrisma()
-      .catch((err) => {
-        console.error('Error disconnecting Prisma on signal:', err.message);
-      })
-      .finally(() => {
-        process.exit(0);
-      });
-  };
-
-  process.once('SIGINT', handleSignal);
-  process.once('SIGTERM', handleSignal);
 }
 
 module.exports = { prisma, disconnectPrisma };

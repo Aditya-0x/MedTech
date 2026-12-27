@@ -1,9 +1,13 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { API_BASE, parseJsonSafe } from '../utils/api';
+import { formatCurrency } from '../utils/formatters';
 import ClaimInput from './ClaimInput';
 import { DockedPromptShell, InlineThinkingLine, UserPromptBubble } from './ConversationTurn';
 import { ExternalArrowIcon, PhoneIcon, PinIcon, ShieldAlertIcon } from './GlassPrimitives';
+import Tooltip from './Tooltip';
+
+const TRUMEDS_TABS = ['overview', 'savings', 'pharmacies'];
 
 const SAMPLE_MEDICINES = [
   'Dolo 650',
@@ -19,12 +23,42 @@ function isSafeHttpUrl(url) {
 }
 
 function TruMedsResponseBlock({ data, theme, gpsAddress }) {
-  const [activeTab, setActiveTab] = useState('overview');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const initialTab = TRUMEDS_TABS.includes(searchParams.get('tab'))
+    ? searchParams.get('tab')
+    : 'overview';
+  const [activeTab, setActiveTab] = useState(initialTab);
+  const [pharmacyFilter, setPharmacyFilter] = useState('all'); // 'all' | 'partners' | 'phone'
+
+  const handleTabChange = (tabId) => {
+    setActiveTab(tabId);
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        if (tabId === 'overview') next.delete('tab');
+        else next.set('tab', tabId);
+        return next;
+      },
+      { replace: true }
+    );
+  };
 
   if (!data?.report) return null;
 
   const { report } = data;
   const pharmacyList = Array.isArray(data.pharmacies) ? data.pharmacies : [];
+  const hasPhoneEntry = (shop) => {
+    const rawPhone = typeof shop.phone === 'string' ? shop.phone.trim() : '';
+    const sanitizedTel = rawPhone.replace(/[^\d+]/g, '');
+    return Boolean(rawPhone && rawPhone !== 'Call not listed' && sanitizedTel);
+  };
+  const partnerCount = pharmacyList.filter((shop) => Boolean(shop.isPartner)).length;
+  const phoneCount = pharmacyList.filter(hasPhoneEntry).length;
+  const visiblePharmacies = pharmacyList.filter((shop) => {
+    if (pharmacyFilter === 'partners') return Boolean(shop.isPartner);
+    if (pharmacyFilter === 'phone') return hasPhoneEntry(shop);
+    return true;
+  });
   const brandPrice = Number(report.avgPriceBrand) || 0;
   const genericPrice = Number(report.avgPriceGeneric) || 0;
   const genericBarWidth = brandPrice > 0
@@ -88,7 +122,7 @@ function TruMedsResponseBlock({ data, theme, gpsAddress }) {
                 type="button"
                 role="tab"
                 aria-selected={active}
-                onClick={() => setActiveTab(tab.id)}
+                onClick={() => handleTabChange(tab.id)}
                 className={`px-3.5 py-1.5 rounded-full font-ui text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
                   active
                     ? 'bg-black/[0.07] dark:bg-white/[0.11] text-on-surface dark:text-white'
@@ -114,7 +148,10 @@ function TruMedsResponseBlock({ data, theme, gpsAddress }) {
               <div className="shrink-0 inline-flex items-center gap-2 self-start px-3.5 py-1.5 rounded-full bg-emerald-500/12 border border-emerald-500/25 font-ui text-xs font-semibold text-emerald-800 dark:text-primary-fixed tabular-nums">
                 <span>Save {savingsPct}%</span>
                 <span aria-hidden="true">·</span>
-                <span>₹{genericPrice.toFixed(0)} vs ₹{brandPrice.toFixed(0)}</span>
+                <span>
+                  {formatCurrency(genericPrice, { currency: 'INR', maximumFractionDigits: 0 })} vs{' '}
+                  {formatCurrency(brandPrice, { currency: 'INR', maximumFractionDigits: 0 })}
+                </span>
               </div>
             )}
           </div>
@@ -181,7 +218,9 @@ function TruMedsResponseBlock({ data, theme, gpsAddress }) {
               <div>
                 <div className="flex justify-between text-xs mb-1.5">
                   <span className="text-on-surface-variant dark:text-white/65">Brand Name Avg</span>
-                  <span className="font-semibold text-rose-700 dark:text-rose-300 tabular-nums">₹{brandPrice.toFixed(2)}</span>
+                  <span className="font-semibold text-rose-700 dark:text-rose-300 tabular-nums">
+                    {formatCurrency(brandPrice, { currency: 'INR', minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </span>
                 </div>
                 <div className="w-full h-1.5 bg-black/[0.06] dark:bg-white/[0.08] rounded-full overflow-hidden">
                   <div className="h-full w-full rounded-full" style={{ background: 'linear-gradient(90deg, #be123c 0%, #fb7185 100%)' }} />
@@ -191,7 +230,9 @@ function TruMedsResponseBlock({ data, theme, gpsAddress }) {
               <div>
                 <div className="flex justify-between text-xs mb-1.5">
                   <span className="text-on-surface-variant dark:text-white/65">Generic Estimate</span>
-                  <span className="font-semibold text-primary dark:text-primary-fixed tabular-nums">₹{genericPrice.toFixed(2)}</span>
+                  <span className="font-semibold text-primary dark:text-primary-fixed tabular-nums">
+                    {formatCurrency(genericPrice, { currency: 'INR', minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </span>
                 </div>
                 <div className="w-full h-1.5 bg-black/[0.06] dark:bg-white/[0.08] rounded-full overflow-hidden">
                   <div
@@ -228,9 +269,37 @@ function TruMedsResponseBlock({ data, theme, gpsAddress }) {
       )}
 
       {activeTab === 'pharmacies' && (
-        <div className="flex flex-col divide-y divide-black/[0.06] dark:divide-white/[0.08] pt-1 animate-fade-in-up">
-          {pharmacyList.length > 0 ? (
-            pharmacyList.map((shop) => {
+        <div className="flex flex-col pt-1 animate-fade-in-up">
+          {pharmacyList.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 pb-3" role="group" aria-label="Filter pharmacies">
+              {[
+                { id: 'all', label: `All (${pharmacyList.length})` },
+                { id: 'partners', label: `Savings Partners (${partnerCount})` },
+                { id: 'phone', label: `Has Phone (${phoneCount})` },
+              ].map((opt) => {
+                const active = pharmacyFilter === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setPharmacyFilter(opt.id)}
+                    className={`px-3 py-1 rounded-full font-ui text-xs font-medium transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-primary text-on-primary'
+                        : 'bg-black/[0.04] dark:bg-white/[0.06] text-on-surface-variant dark:text-white/65 hover:text-on-surface dark:hover:text-white'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          <div className="flex flex-col divide-y divide-black/[0.06] dark:divide-white/[0.08]">
+          {visiblePharmacies.length > 0 ? (
+            visiblePharmacies.map((shop) => {
               const rawPhone = typeof shop.phone === 'string' ? shop.phone.trim() : '';
               const sanitizedTel = rawPhone.replace(/[^\d+]/g, '');
               const hasPhone = Boolean(rawPhone && rawPhone !== 'Call not listed' && sanitizedTel);
@@ -292,9 +361,12 @@ function TruMedsResponseBlock({ data, theme, gpsAddress }) {
             })
           ) : (
             <p className="py-4 font-body text-sm text-on-surface-variant dark:text-white/60">
-              No pharmacies found within the current search radius.
+              {pharmacyList.length > 0
+                ? 'No pharmacies match the selected filter.'
+                : 'No pharmacies found within the current search radius.'}
             </p>
           )}
+          </div>
         </div>
       )}
     </article>
@@ -317,6 +389,12 @@ export default function GenericFinder({ theme, sidebarExpanded = false, resetSig
   const searchAbortRef = useRef(null);
 
   const isAnyLoading = turns.some((t) => t.isLoading);
+  const gpsTooltipText =
+    gpsStatus === 'active'
+      ? `GPS active (${gpsAddress || 'Current Location'}) — click to refresh`
+      : gpsStatus === 'checking'
+        ? 'Detecting your current location...'
+        : 'Defaulting to Bengaluru — click to retry browser GPS';
 
   useEffect(() => {
     fetchCoordinates();
@@ -512,6 +590,7 @@ export default function GenericFinder({ theme, sidebarExpanded = false, resetSig
               onSubmitPayload={handleMedicineSubmit}
               isLoading={isAnyLoading}
               suggestedClaim={suggestedBrand}
+              draftKey="trumeds"
               placeholder="Enter a brand medicine name or upload a strip..."
               attachedPlaceholder="Add optional medicine name or context..."
               ctaLabel="Search"
@@ -537,28 +616,28 @@ export default function GenericFinder({ theme, sidebarExpanded = false, resetSig
         </section>
 
         {/* Bottom-right location name pill */}
-        <button
-          type="button"
-          id="trumeds-location-pill"
-          onClick={fetchCoordinates}
-          title={
-            gpsStatus === 'denied'
-              ? 'Defaulting to Bengaluru — click to retry browser GPS'
-              : 'Refresh detected location'
-          }
-          className="fixed bottom-12 right-4 sm:bottom-4 sm:right-6 z-30 inline-flex items-center gap-2 px-3.5 py-2 rounded-full bg-white/80 dark:bg-white/[0.06] backdrop-blur-xl border border-black/[0.08] dark:border-white/[0.1] font-ui text-xs font-medium text-on-surface-variant dark:text-white/75 hover:text-on-surface dark:hover:text-white transition-colors shadow-xs cursor-pointer"
-        >
-          <span
-            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-              gpsStatus === 'active'
-                ? 'bg-primary dark:bg-primary-fixed'
-                : gpsStatus === 'checking'
-                  ? 'bg-primary dark:bg-primary-fixed animate-pulse'
-                  : 'bg-secondary'
-            }`}
-          />
-          <span>{gpsAddress || 'Locating...'}</span>
-        </button>
+        <div className="fixed bottom-12 right-4 sm:bottom-4 sm:right-6 z-30">
+          <Tooltip content={gpsTooltipText} position="left">
+            <button
+              type="button"
+              id="trumeds-location-pill"
+              onClick={fetchCoordinates}
+              aria-label={gpsTooltipText}
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-full bg-white/80 dark:bg-white/[0.06] backdrop-blur-xl border border-black/[0.08] dark:border-white/[0.1] font-ui text-xs font-medium text-on-surface-variant dark:text-white/75 hover:text-on-surface dark:hover:text-white transition-colors shadow-xs cursor-pointer"
+            >
+              <span
+                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                  gpsStatus === 'active'
+                    ? 'bg-primary dark:bg-primary-fixed'
+                    : gpsStatus === 'checking'
+                      ? 'bg-primary dark:bg-primary-fixed animate-pulse'
+                      : 'bg-secondary'
+                }`}
+              />
+              <span>{gpsAddress || 'Locating...'}</span>
+            </button>
+          </Tooltip>
+        </div>
       </>
     );
   }
@@ -598,24 +677,28 @@ export default function GenericFinder({ theme, sidebarExpanded = false, resetSig
       </div>
 
       {/* Bottom-right location name pill on desktop beside docked bar */}
-      <button
-        type="button"
-        id="trumeds-location-pill"
-        onClick={fetchCoordinates}
-        title="Refresh detected location"
-        className="hidden xl:inline-flex fixed bottom-5 right-6 z-30 items-center gap-2 px-3.5 py-2 rounded-full bg-white/80 dark:bg-white/[0.06] backdrop-blur-xl border border-black/[0.08] dark:border-white/[0.1] font-ui text-xs font-medium text-on-surface-variant dark:text-white/75 hover:text-on-surface dark:hover:text-white transition-colors shadow-xs cursor-pointer"
-      >
-        <span
-          className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-            gpsStatus === 'active'
-              ? 'bg-primary dark:bg-primary-fixed'
-              : gpsStatus === 'checking'
-                ? 'bg-primary dark:bg-primary-fixed animate-pulse'
-                : 'bg-secondary'
-          }`}
-        />
-        <span>{gpsAddress || 'Locating...'}</span>
-      </button>
+      <div className="hidden xl:inline-flex fixed bottom-5 right-6 z-30">
+        <Tooltip content={gpsTooltipText} position="left">
+          <button
+            type="button"
+            id="trumeds-location-pill"
+            onClick={fetchCoordinates}
+            aria-label={gpsTooltipText}
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-full bg-white/80 dark:bg-white/[0.06] backdrop-blur-xl border border-black/[0.08] dark:border-white/[0.1] font-ui text-xs font-medium text-on-surface-variant dark:text-white/75 hover:text-on-surface dark:hover:text-white transition-colors shadow-xs cursor-pointer"
+          >
+            <span
+              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                gpsStatus === 'active'
+                  ? 'bg-primary dark:bg-primary-fixed'
+                  : gpsStatus === 'checking'
+                    ? 'bg-primary dark:bg-primary-fixed animate-pulse'
+                    : 'bg-secondary'
+              }`}
+            />
+            <span>{gpsAddress || 'Locating...'}</span>
+          </button>
+        </Tooltip>
+      </div>
 
       <DockedPromptShell
         sidebarExpanded={sidebarExpanded}

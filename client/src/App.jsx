@@ -1,10 +1,12 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Routes, Route, Link, useNavigate, useLocation } from 'react-router-dom';
+import { Routes, Route, Link, useNavigate, useLocation, useParams, useSearchParams } from 'react-router-dom';
 import Sidebar from './components/Sidebar';
 import ClaimInput from './components/ClaimInput';
 import ResultCard from './components/ResultCard';
 import { DockedPromptShell, InlineThinkingLine, UserPromptBubble } from './components/ConversationTurn';
 import LoginModal from './components/LoginModal';
+import CommandPalette from './components/CommandPalette';
+import OnboardingTour, { TOUR_STORAGE_KEY } from './components/OnboardingTour';
 import Dashboard from './components/Dashboard';
 import GenericFinder from './components/GenericFinder';
 import Contact from './components/Contact';
@@ -26,6 +28,129 @@ const ROUTE_TITLES = {
   '/about': 'About · MedVerify',
   '/contact': 'Contact · MedVerify',
 };
+
+function ReportPermalinkView({ user, authChecking, onSignInRequired }) {
+  const { id } = useParams();
+  const location = useLocation();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const stateReport = location.state?.report && location.state.report.id === id ? location.state.report : null;
+
+  const [report, setReport] = useState(stateReport);
+  const [loading, setLoading] = useState(!stateReport && Boolean(user));
+  const [error, setError] = useState(null);
+
+  const rawTab = searchParams.get('tab') || 'overview';
+  const initialTab = ['overview', 'takeaways', 'sources'].includes(rawTab) ? rawTab : 'overview';
+
+  const handleTabChange = (nextTab) => {
+    const params = new URLSearchParams(searchParams);
+    if (nextTab === 'overview') params.delete('tab');
+    else params.set('tab', nextTab);
+    setSearchParams(params, { replace: true });
+  };
+
+  useEffect(() => {
+    if (stateReport) {
+      setReport(stateReport);
+      setLoading(false);
+      setError(null);
+      return;
+    }
+    if (authChecking || !user || !id) return;
+
+    const controller = new AbortController();
+    setLoading(true);
+    setError(null);
+    fetch(`${API_BASE}/history/${encodeURIComponent(id)}`, {
+      credentials: 'include',
+      signal: controller.signal,
+    })
+      .then(async (res) => {
+        const data = await parseJsonSafe(res);
+        if (!res.ok) throw new Error(data.error || 'Report not found');
+        setReport(data.report || null);
+      })
+      .catch((err) => {
+        if (err.name === 'AbortError') return;
+        setError(err.message || 'Could not load saved report');
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+
+    return () => controller.abort();
+  }, [id, stateReport, authChecking, user]);
+
+  if (authChecking) {
+    return (
+      <div className="flex-1 flex items-center justify-center min-h-[50vh] font-ui text-sm text-on-surface-variant">
+        Checking session...
+      </div>
+    );
+  }
+
+  if (!user) {
+    return (
+      <div className="flex-1 flex flex-col items-center justify-center font-body text-xl min-h-[50vh] gap-4 px-6 text-center">
+        <span className="material-symbols-outlined text-6xl text-primary">lock</span>
+        <p>Please sign in to view this saved report.</p>
+        <button
+          type="button"
+          onClick={onSignInRequired}
+          className="bg-primary-container text-white px-6 py-2.5 rounded-full font-body text-sm font-semibold hover:bg-primary-container/90 transition-colors cursor-pointer"
+        >
+          Sign In
+        </button>
+      </div>
+    );
+  }
+
+  if (loading) {
+    return (
+      <div className="w-full max-w-3xl mx-auto px-4 sm:px-6 py-12 font-ui text-sm text-on-surface-variant">
+        Loading saved report...
+      </div>
+    );
+  }
+
+  if (error || !report) {
+    return (
+      <div className="w-full max-w-2xl mx-auto px-6 py-20 text-center flex flex-col items-center gap-4">
+        <span className="material-symbols-outlined text-5xl text-error">error_outline</span>
+        <h2 className="font-headline text-2xl text-on-surface">Report unavailable</h2>
+        <p className="font-body text-sm text-on-surface-variant">{error || 'This saved report could not be found.'}</p>
+        <Link
+          to="/history"
+          className="mt-2 px-5 py-2 rounded-full bg-primary text-on-primary font-ui text-xs font-semibold hover:opacity-90 transition-opacity"
+        >
+          Back to Archive
+        </Link>
+      </div>
+    );
+  }
+
+  return (
+    <div className="w-full max-w-3xl mx-auto px-4 sm:px-6 pt-6 sm:pt-10 pb-20 flex flex-col gap-6">
+      <div className="flex items-center justify-between gap-3">
+        <Link
+          to="/history"
+          className="inline-flex items-center gap-1.5 font-ui text-xs font-medium text-on-surface-variant hover:text-primary dark:hover:text-primary-fixed transition-colors"
+        >
+          <span className="material-symbols-outlined text-[16px]">arrow_back</span>
+          <span>Back to Archive</span>
+        </Link>
+      </div>
+      <UserPromptBubble text={report.claim} fallbackLabel="Saved clinical claim" />
+      <ResultCard
+        result={report}
+        isAuthenticated={true}
+        isSaved={true}
+        initialTab={initialTab}
+        onTabChange={handleTabChange}
+      />
+    </div>
+  );
+}
 
 export default function App() {
   const [theme, setTheme] = useState(() => {
@@ -60,12 +185,58 @@ export default function App() {
   const location = useLocation();
 
   useEffect(() => {
-    document.title = ROUTE_TITLES[location.pathname] || 'Not Found · MedVerify';
+    document.title = location.pathname.startsWith('/history/')
+      ? 'Saved Report · MedVerify'
+      : ROUTE_TITLES[location.pathname] || 'Not Found · MedVerify';
   }, [location.pathname]);
 
-  // Authentication and login modal states (JWT lives in HttpOnly cookie, never localStorage)
+  // Authentication and UI states (no user profile or JWT persisted in localStorage)
   const [user, setUser] = useState(null);
+  const [authChecking, setAuthChecking] = useState(true);
   const [isLoginModalOpen, setIsLoginModalOpen] = useState(false);
+  const [isPaletteOpen, setIsPaletteOpen] = useState(false);
+  const [paletteReports, setPaletteReports] = useState([]);
+  const [isTourOpen, setIsTourOpen] = useState(() => {
+    try {
+      return !localStorage.getItem(TOUR_STORAGE_KEY);
+    } catch {
+      return false;
+    }
+  });
+
+  // Global Ctrl+K / Cmd+K shortcut for Command Palette
+  useEffect(() => {
+    const handleGlobalKey = (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setIsPaletteOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', handleGlobalKey);
+    return () => window.removeEventListener('keydown', handleGlobalKey);
+  }, []);
+
+  // Load recent reports lazily when Command Palette opens for a signed-in user
+  useEffect(() => {
+    if (!isPaletteOpen || !user) {
+      if (!user) setPaletteReports([]);
+      return;
+    }
+    const controller = new AbortController();
+    fetch(`${API_BASE}/history?page=1&limit=6`, {
+      credentials: 'include',
+      signal: controller.signal,
+    })
+      .then(async (res) => {
+        if (!res.ok) return;
+        const data = await parseJsonSafe(res);
+        if (Array.isArray(data.history)) {
+          setPaletteReports(data.history);
+        }
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [isPaletteOpen, user]);
 
   const verifyAbortRef = useRef(null);
   const scrollTimerRef = useRef(null);
@@ -89,27 +260,15 @@ export default function App() {
     };
   }, []);
 
-  // Restore cached profile for fast paint & validate HttpOnly cookie session via /auth/me
+  // Validate HttpOnly cookie session via /auth/me (never persist profile/token in localStorage)
   useEffect(() => {
     const controller = new AbortController();
     const params = new URLSearchParams(window.location.search);
     const promptLogin = params.get('promptLogin');
 
-    // Clean up legacy localStorage JWT if present from older builds
+    // Purge any legacy localStorage auth artifacts from older builds
     localStorage.removeItem('medverify_token');
-    const savedUser = localStorage.getItem('medverify_user');
-
-    let isUserLoggedIn = false;
-
-    if (savedUser) {
-      try {
-        const parsedUser = JSON.parse(savedUser);
-        setUser(parsedUser);
-        isUserLoggedIn = true;
-      } catch {
-        localStorage.removeItem('medverify_user');
-      }
-    }
+    localStorage.removeItem('medverify_user');
 
     fetch(`${API_BASE}/auth/me`, {
       credentials: 'include',
@@ -117,28 +276,31 @@ export default function App() {
     })
       .then(async (res) => {
         if (!res.ok) {
-          if (res.status === 401 || res.status === 404) {
-            setUser(null);
-            localStorage.removeItem('medverify_user');
-            if (location.pathname === '/history') {
-              setIsLoginModalOpen(true);
-            }
+          setUser(null);
+          if (location.pathname.startsWith('/history')) {
+            setIsLoginModalOpen(true);
           }
           return;
         }
         const data = await parseJsonSafe(res);
         if (data.success && data.user) {
           setUser(data.user);
-          localStorage.setItem('medverify_user', JSON.stringify(data.user));
+        } else {
+          setUser(null);
         }
       })
       .catch((err) => {
         if (err.name !== 'AbortError') {
           console.error('Failed to sync profile:', err);
         }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setAuthChecking(false);
+        }
       });
 
-    if (promptLogin === 'true' || (location.pathname === '/history' && !isUserLoggedIn)) {
+    if (promptLogin === 'true') {
       setIsLoginModalOpen(true);
       const newUrl = window.location.pathname;
       window.history.replaceState({ path: newUrl }, '', newUrl);
@@ -184,12 +346,7 @@ export default function App() {
       );
 
       if (data.newTotalPoints !== undefined) {
-        setUser((prev) => {
-          if (!prev) return prev;
-          const updatedUser = { ...prev, points: data.newTotalPoints };
-          localStorage.setItem('medverify_user', JSON.stringify(updatedUser));
-          return updatedUser;
-        });
+        setUser((prev) => (prev ? { ...prev, points: data.newTotalPoints } : prev));
       }
     } catch (err) {
       console.error('Failed to auto-save report to history:', err);
@@ -201,7 +358,8 @@ export default function App() {
 
   const handleLoginSuccess = async (userData) => {
     setUser(userData);
-    localStorage.setItem('medverify_user', JSON.stringify(userData));
+    setAuthChecking(false);
+    localStorage.removeItem('medverify_user');
     localStorage.removeItem('medverify_token');
     setIsLoginModalOpen(false);
 
@@ -315,9 +473,14 @@ export default function App() {
   };
 
   const handleSelectReport = (report) => {
+    if (report?.id) {
+      navigate(`/history/${encodeURIComponent(report.id)}`, { state: { report } });
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
     setTurns([
       {
-        id: report.id || `${Date.now()}`,
+        id: `${Date.now()}`,
         query: report.claim,
         hasImage: Boolean(report.ocrExtracted),
         imagePreview: null,
@@ -388,6 +551,7 @@ export default function App() {
         onSelectReport={handleSelectReport}
         isExpanded={sidebarExpanded}
         onToggleExpand={() => setSidebarExpanded((prev) => !prev)}
+        onOpenCommandPalette={() => setIsPaletteOpen(true)}
       />
 
       {/* Main content shell shifted cleanly by desktop sidebar width */}
@@ -406,11 +570,16 @@ export default function App() {
             <Route
               path="/history"
               element={
-                user ? (
+                authChecking ? (
+                  <div className="flex-1 flex items-center justify-center min-h-[50vh] font-ui text-sm text-on-surface-variant">
+                    Checking session...
+                  </div>
+                ) : user ? (
                   <Dashboard
                     isAuthenticated={Boolean(user)}
                     onSelectReport={handleSelectReport}
                     onNavigateToVerify={handleNavigateToVerify}
+                    onLogout={handleLogout}
                   />
                 ) : (
                   <div className="flex-1 flex flex-col items-center justify-center font-body text-xl min-h-[50vh] gap-4 px-6 text-center">
@@ -419,12 +588,23 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => setIsLoginModalOpen(true)}
-                      className="bg-primary-container text-white px-6 py-2.5 rounded-full font-body text-sm font-semibold hover:bg-primary-container/90 transition-colors"
+                      className="bg-primary-container text-white px-6 py-2.5 rounded-full font-body text-sm font-semibold hover:bg-primary-container/90 transition-colors cursor-pointer"
                     >
                       Sign In
                     </button>
                   </div>
                 )
+              }
+            />
+
+            <Route
+              path="/history/:id"
+              element={
+                <ReportPermalinkView
+                  user={user}
+                  authChecking={authChecking}
+                  onSignInRequired={() => setIsLoginModalOpen(true)}
+                />
               }
             />
 
@@ -476,6 +656,7 @@ export default function App() {
                         onSubmitPayload={handleVerifySubmit}
                         isLoading={isAnyClaimLoading}
                         suggestedClaim={suggestedClaim}
+                        draftKey="claims"
                       />
 
                       <div className="mt-4 flex items-center justify-center gap-2" role="group" aria-label="Workspace mode">
@@ -584,6 +765,32 @@ export default function App() {
         onLoginSuccess={handleLoginSuccess}
         theme={theme}
         onToggleTheme={toggleTheme}
+      />
+
+      <CommandPalette
+        isOpen={isPaletteOpen}
+        onClose={() => setIsPaletteOpen(false)}
+        theme={theme}
+        user={user}
+        recentReports={paletteReports}
+        onNavigate={(path) => {
+          if (path === '/') handleNavigateToVerify();
+          else navigate(path);
+        }}
+        onToggleTheme={toggleTheme}
+        onExploreSample={() => {
+          navigate('/');
+          handleExploreSample();
+        }}
+        onSignInClick={() => setIsLoginModalOpen(true)}
+        onLogout={handleLogout}
+        onSelectReport={handleSelectReport}
+      />
+
+      <OnboardingTour
+        isOpen={isTourOpen && isLandingHero && !isLoginModalOpen && !isPaletteOpen}
+        onClose={() => setIsTourOpen(false)}
+        onNavigate={(targetPath) => navigate(targetPath)}
       />
     </div>
   );

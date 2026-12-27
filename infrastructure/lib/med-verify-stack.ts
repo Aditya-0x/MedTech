@@ -37,6 +37,7 @@ export class MedVerifyStack extends cdk.Stack {
     const certificateArn = this.node.tryGetContext('certificateArn') as string | undefined;
     const domainName = this.node.tryGetContext('domainName') as string | undefined;
     const enableCloudFront = String(this.node.tryGetContext('enableCloudFront') ?? 'true') !== 'false';
+    const adminEmails = (this.node.tryGetContext('adminEmails') as string | undefined) || '';
 
     // ==========================================
     // VPC Configuration
@@ -154,6 +155,7 @@ export class MedVerifyStack extends cdk.Stack {
           'pg_stat_statements.track': 'all',
           log_min_duration_statement: '1000',
           log_statement: 'ddl',
+          'rds.force_ssl': '1',
         },
       }),
     });
@@ -259,14 +261,16 @@ export class MedVerifyStack extends cdk.Stack {
       environment: {
         NODE_ENV: 'production',
         PORT: '5000',
+        TRUST_PROXY_HOPS: '2',
         DB_HOST: dbInstance.dbInstanceEndpointAddress,
         DB_PORT: '5432',
         DB_NAME: 'medverify',
+        ADMIN_EMAILS: adminEmails,
       },
       command: [
         'sh',
         '-c',
-        'export DATABASE_URL="postgresql://$DB_USER:$DB_PASSWORD@$DB_HOST:$DB_PORT/$DB_NAME?schema=public" && npx prisma migrate deploy && exec node index.js',
+        'export DATABASE_URL="postgresql://$DB_USER:$DB_PASSWORD@$DB_HOST:$DB_PORT/$DB_NAME?schema=public&sslmode=require" && npx prisma migrate deploy && exec node index.js',
       ],
       secrets: {
         JWT_SECRET: ecs.Secret.fromSecretsManager(appSecrets, 'JWT_SECRET'),
@@ -426,11 +430,58 @@ export class MedVerifyStack extends cdk.Stack {
         }
       );
 
+      const securityHeadersPolicy = new cloudfront.ResponseHeadersPolicy(this, 'SpaSecurityHeadersPolicy', {
+        responseHeadersPolicyName: `med-verify-${envName}-spa-security-headers`,
+        comment: 'CSP, HSTS, and browser hardening headers for Med-Verify SPA',
+        securityHeadersBehavior: {
+          contentTypeOptions: { override: true },
+          frameOptions: {
+            frameOption: cloudfront.HeadersFrameOption.DENY,
+            override: true,
+          },
+          referrerPolicy: {
+            referrerPolicy: cloudfront.HeadersReferrerPolicy.NO_REFERRER,
+            override: true,
+          },
+          strictTransportSecurity: {
+            accessControlMaxAge: cdk.Duration.days(365),
+            includeSubdomains: true,
+            preload: false,
+            override: true,
+          },
+          contentSecurityPolicy: {
+            contentSecurityPolicy: [
+              "default-src 'self'",
+              "script-src 'self' 'unsafe-inline' https://accounts.google.com https://pagead2.googlesyndication.com https://*.googlesyndication.com https://partner.googleadservices.com https://tpc.googlesyndication.com",
+              "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com",
+              "font-src 'self' https://fonts.gstatic.com",
+              "img-src 'self' data: blob: https://images.unsplash.com https://lh3.googleusercontent.com https://ui-avatars.com https://pagead2.googlesyndication.com https://*.googlesyndication.com",
+              "connect-src 'self' https://accounts.google.com https://pagead2.googlesyndication.com https://*.googlesyndication.com https://googleads.g.doubleclick.net",
+              "frame-src 'self' https://accounts.google.com https://pagead2.googlesyndication.com https://*.googlesyndication.com https://googleads.g.doubleclick.net",
+              "frame-ancestors 'none'",
+              "base-uri 'self'",
+              "form-action 'self'",
+            ].join('; '),
+            override: true,
+          },
+        },
+        customHeadersBehavior: {
+          customHeaders: [
+            {
+              header: 'Permissions-Policy',
+              value: 'geolocation=(self), camera=(self), microphone=()',
+              override: true,
+            },
+          ],
+        },
+      });
+
       distribution = new cloudfront.Distribution(this, 'FrontendDistribution', {
         defaultBehavior: {
           origin: origins.S3BucketOrigin.withOriginAccessControl(frontendBucket),
           viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
           cachePolicy: cloudfront.CachePolicy.CACHING_OPTIMIZED,
+          responseHeadersPolicy: securityHeadersPolicy,
           compress: true,
           allowedMethods: cloudfront.AllowedMethods.ALLOW_GET_HEAD_OPTIONS,
           functionAssociations: [

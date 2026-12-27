@@ -24,9 +24,15 @@ class JobQueue {
       }
     }
     while (this.jobs.size >= this.maxJobs) {
-      const oldest = this.jobs.keys().next().value;
-      if (oldest === undefined) break;
-      this.jobs.delete(oldest);
+      let evictId = null;
+      for (const [id, job] of this.jobs.entries()) {
+        if (job.status === 'completed' || job.status === 'failed') {
+          evictId = id;
+          break;
+        }
+      }
+      if (evictId === null) break;
+      this.jobs.delete(evictId);
     }
   }
 
@@ -61,6 +67,7 @@ class JobQueue {
       attempts: job.attempts,
       result: job.result,
       error: job.error,
+      ownerId: job.meta?.ownerId ?? null,
       createdAt: new Date(job.createdAt).toISOString(),
       updatedAt: new Date(job.updatedAt).toISOString(),
     };

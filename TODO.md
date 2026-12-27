@@ -61,8 +61,13 @@
 - [x] Health check endpoints with dependency checks
 - [x] Request correlation IDs (`X-Request-Id` + W3C `traceparent` propagation & structured JSON request logs)
 - [x] Argon2id password hashing (`@node-rs/argon2`) with legacy bcrypt verification & rehash-on-login
-- [x] RBAC allowlist guard (`ADMIN_EMAILS` / `GET /api/admin/metrics`), Redis-ready TTL cache, pagination & `Idempotency-Key`
-- [x] Bounded async job queue (`POST /api/verify/async`, `GET /api/jobs/:jobId`), `p50`/`p95` latency metrics in `/health`
+- [x] RBAC allowlist guard (`ADMIN_EMAILS` wired via optional CDK context / `GET /api/admin/metrics`), Redis-ready TTL cache with singleflight coalescing & jitter, pagination & `Idempotency-Key`
+- [x] Bounded async job queue (`POST /api/verify/async`, `GET /api/jobs/:jobId`) with `authenticateToken`, owner scoping, per-user quota (`10/15m`), 5,000-char cap, active-job pruning guard & `p50`/`p95` latency metrics in `/health`
+- [x] CloudFront `ResponseHeadersPolicy` (CSP, HSTS, `DENY`, `nosniff`, `no-referrer`, `Permissions-Policy`), tighter `nginx.conf` `connect-src`, RDS `rds.force_ssl=1` + `sslmode=require`, and configurable `TRUST_PROXY_HOPS` (`2` on ECS)
+- [x] Zero-enumeration auth hardening (uniform `202` `/register`, dummy Argon2id timing guard on `/login`, no `isNewUser` leak in `/send-otp`, 60s per-email OTP cooldown, expired `Otp` sweep, OTP digits removed from email subject)
+- [x] Server-side `Session` tracking & active-device revocation (`GET /api/auth/sessions`, `DELETE /api/auth/sessions/:sessionId`, `POST /api/auth/sessions/revoke-others`, `SessionsPanel.jsx`) + removed `medverify_user` from `localStorage`
+- [x] Hash-chained `AuditLog` (`prevHash` → `entryHash` SHA-256 chain via `server/utils/auditLog.js`) wired across auth, history, async verify, and admin metrics
+- [x] Premium UI polish: `Ctrl/Cmd+K` `CommandPalette`, dismissible 3-step `OnboardingTour`, text-only `sessionStorage` draft autosave/restore, accessible `<Tooltip>`, `Intl` locale-aware dates/currency, `/history` verdict/sort/pagination/URL-sync/bulk export & delete, `/history/:id` report permalinks, and TruMeds `?tab=` + pharmacy filters
 - [x] WebP avatar, lazy-loaded images, skeleton loaders, debounced history filter & smooth route transitions
 - [ ] WAF rules (create separate stack / attach WebACL to CloudFront & ALB)
 - [ ] Multi-AZ RDS & automated disaster recovery drill
@@ -72,8 +77,7 @@
 - [ ] CloudWatch Alarms + SNS alerting
 
 ## Remaining Tasks
-1. **Start PostgreSQL / commit initial Prisma migrations** for fresh `prisma migrate deploy` environments
-2. **Configure custom domain** in Route53 + ACM (`-c certificateArn=...`)
-3. **Add WAF rules** for additional protection
-4. **Configure monitoring alerts** (CloudWatch Alarms + SNS)
-5. **Review remaining `nodemailer` major-version advisory** (`11.x` breaking change) when upgrading email transport
+1. **Configure custom domain** in Route53 + ACM (`-c certificateArn=...`)
+2. **Add WAF rules** for additional protection (or Cloudflare free tier once DNS is connected)
+3. **Configure monitoring alerts** (CloudWatch Alarms + SNS)
+4. **Review remaining `nodemailer` major-version advisory** (`11.x` breaking change) when upgrading email transport

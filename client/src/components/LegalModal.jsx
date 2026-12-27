@@ -1,4 +1,5 @@
 import React, { useEffect } from 'react';
+import Tooltip from './Tooltip';
 
 export default function LegalModal({ doc, onClose }) {
   useEffect(() => {
@@ -29,14 +30,17 @@ export default function LegalModal({ doc, onClose }) {
           <h2 id="legal-modal-title" className="font-headline text-3xl text-on-surface">
             {isPrivacy ? 'Privacy Policy' : 'Terms of Service'}
           </h2>
-          <button
-            type="button"
-            onClick={onClose}
-            className="w-10 h-10 flex items-center justify-center rounded-full hover:bg-surface-variant text-on-surface-variant transition-colors"
-            aria-label="Close legal modal"
-          >
-            <span className="material-symbols-outlined">close</span>
-          </button>
+          <Tooltip content="Close (Esc)" position="left">
+            <button
+              type="button"
+              onClick={onClose}
+              title="Close"
+              className="w-10 h-10 flex items-center justify-center rounded-full hover:bg-surface-variant text-on-surface-variant transition-colors"
+              aria-label="Close legal modal"
+            >
+              <span className="material-symbols-outlined">close</span>
+            </button>
+          </Tooltip>
         </div>
         <div className="p-8 overflow-y-auto font-body text-on-surface-variant space-y-6">
           {isPrivacy ? (

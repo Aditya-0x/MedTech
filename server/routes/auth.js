@@ -7,6 +7,7 @@ const { ensureDbConnected } = require('../config/db');
 const { sendWelcomeEmail, sendOtpEmail, sendContactEmail } = require('../services/emailService');
 const { withCircuitBreaker } = require('../utils/circuitBreaker');
 const { hashPassword, verifyPassword, needsRehash } = require('../utils/passwordHash');
+const { writeAuditLog } = require('../utils/auditLog');
 
 // JWT_SECRET must be set in environment - no fallback for security
 const JWT_SECRET = process.env.JWT_SECRET;
@@ -22,6 +23,14 @@ if (JWT_SECRET.length < 32) {
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MAX_OTP_ATTEMPTS = 5;
+
+let dummyPasswordHashPromise = null;
+function getDummyPasswordHash() {
+  if (!dummyPasswordHashPromise) {
+    dummyPasswordHashPromise = hashPassword('medverify-timing-equalizer-placeholder-not-a-real-secret');
+  }
+  return dummyPasswordHashPromise;
+}
 
 function normalizeEmail(value) {
   if (typeof value !== 'string') return '';
@@ -76,15 +85,66 @@ function requireRole(...allowedRoles) {
 // Generate our own JWT for session
 const SESSION_COOKIE_NAME = 'mv_token';
 const SESSION_MAX_AGE_SECONDS = 7 * 24 * 60 * 60;
+const SESSION_LAST_SEEN_THROTTLE_MS = 5 * 60 * 1000;
+const REGISTER_ACCEPTED_MESSAGE = 'Registration request accepted. If this email is available, your account has been created; otherwise please sign in.';
 
-const generateToken = (user) => {
+const generateToken = (user, jti = crypto.randomUUID()) => {
   const role = resolveUserRole(user.email);
   return jwt.sign(
-    { id: user.id, email: user.email, name: user.name, picture: user.picture, points: user.points, role },
+    { id: user.id, email: user.email, name: user.name, picture: user.picture, points: user.points, role, jti },
     JWT_SECRET,
     { algorithm: 'HS256', expiresIn: '7d' }
   );
 };
+
+async function createSessionForUser(user, req) {
+  const jti = crypto.randomUUID();
+  const expiresAt = new Date(Date.now() + SESSION_MAX_AGE_SECONDS * 1000);
+  const userAgent = String(req?.headers?.['user-agent'] || '').slice(0, 512) || null;
+  const ipAddress = String(req?.ip || req?.socket?.remoteAddress || '').slice(0, 128) || null;
+
+  if (typeof prisma.session?.create === 'function') {
+    try {
+      await prisma.session.create({
+        data: {
+          id: jti,
+          userId: user.id,
+          userAgent,
+          ipAddress,
+          expiresAt
+        }
+      });
+    } catch (err) {
+      console.error('⚠️ Session persistence failed:', err.message);
+    }
+  }
+
+  const token = generateToken(user, jti);
+  return { token, sessionId: jti, expiresAt };
+}
+
+async function cleanupExpiredOtps() {
+  if (typeof prisma.otp?.deleteMany !== 'function') {
+    return 0;
+  }
+  try {
+    const result = await prisma.otp.deleteMany({
+      where: { expiresAt: { lt: new Date() } }
+    });
+    return result?.count ?? 0;
+  } catch (err) {
+    console.error('⚠️ Expired OTP cleanup failed:', err.message);
+    return 0;
+  }
+}
+
+function extractRequestToken(req) {
+  const authHeader = req.headers.authorization;
+  if (authHeader && typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+    return authHeader.slice(7).trim();
+  }
+  return readCookieToken(req.headers.cookie);
+}
 
 function setSessionCookie(res, token) {
   const parts = [
@@ -130,6 +190,8 @@ function readCookieToken(cookieHeader) {
 /**
  * POST /api/auth/register
  * Body: { email, password, name }
+ * Always returns a uniform 202 response for both new and duplicate emails (no status,
+ * body, cookie, or password-hashing timing signal) to prevent account enumeration.
  */
 router.post('/auth/register', async (req, res) => {
   try {
@@ -187,19 +249,27 @@ router.post('/auth/register', async (req, res) => {
       });
     }
 
+    // Compute password hash before lookup to equalize timing between new and duplicate emails
+    const passwordHash = await hashPassword(password);
+
     const existingUser = await prisma.user.findUnique({
       where: { email: emailKey }
     });
 
     if (existingUser) {
-      return res.status(409).json({
-        success: false,
-        error: 'An account with this email already exists',
-        code: 'EMAIL_EXISTS'
+      writeAuditLog({
+        userId: existingUser.id,
+        action: 'auth.register_duplicate',
+        resource: 'user',
+        resourceId: existingUser.id,
+        req
+      }).catch(() => {});
+
+      return res.status(202).json({
+        success: true,
+        message: REGISTER_ACCEPTED_MESSAGE
       });
     }
-
-    const passwordHash = await hashPassword(password);
 
     const user = await prisma.user.create({
       data: {
@@ -214,26 +284,32 @@ router.post('/auth/register', async (req, res) => {
     withCircuitBreaker('email', () => sendWelcomeEmail(user.email, user.name))
       .catch(err => console.error('Welcome email failed:', err.message));
 
-    const token = generateToken(user);
-    setSessionCookie(res, token);
+    writeAuditLog({
+      userId: user.id,
+      action: 'auth.register',
+      resource: 'user',
+      resourceId: user.id,
+      req
+    }).catch(() => {});
 
-    res.status(201).json({
+    return res.status(202).json({
       success: true,
-      token,
-      user: {
-        id: user.id,
-        name: user.name,
-        email: user.email,
-        points: user.points,
-        picture: user.picture
-      }
+      message: REGISTER_ACCEPTED_MESSAGE
     });
   } catch (err) {
     if (err.code === 'P2002') {
-      return res.status(409).json({
-        success: false,
-        error: 'An account with this email already exists',
-        code: 'EMAIL_EXISTS'
+      writeAuditLog({
+        userId: null,
+        action: 'auth.register_duplicate',
+        resource: 'user',
+        resourceId: null,
+        metadata: { reason: 'unique_conflict' },
+        req
+      }).catch(() => {});
+
+      return res.status(202).json({
+        success: true,
+        message: REGISTER_ACCEPTED_MESSAGE
       });
     }
     console.error('❌ Register error:', err.message);
@@ -263,6 +339,15 @@ router.post('/auth/login', async (req, res) => {
 
     const emailKey = normalizeEmail(email);
     if (!isValidEmail(emailKey) || password.length > 128) {
+      writeAuditLog({
+        userId: null,
+        action: 'auth.login_failed',
+        resource: 'auth',
+        resourceId: null,
+        metadata: { reason: 'invalid_input' },
+        req
+      }).catch(() => {});
+
       return res.status(401).json({
         success: false,
         error: 'Invalid email or password',
@@ -284,6 +369,17 @@ router.post('/auth/login', async (req, res) => {
     });
 
     if (!user || !user.passwordHash) {
+      // Equalize response timing against real password verification to avoid account enumeration
+      await verifyPassword(password, await getDummyPasswordHash()).catch(() => false);
+      writeAuditLog({
+        userId: user?.id || null,
+        action: 'auth.login_failed',
+        resource: 'auth',
+        resourceId: user?.id || null,
+        metadata: { reason: 'invalid_credentials' },
+        req
+      }).catch(() => {});
+
       return res.status(401).json({
         success: false,
         error: 'Invalid email or password',
@@ -293,6 +389,15 @@ router.post('/auth/login', async (req, res) => {
 
     const validPassword = await verifyPassword(password, user.passwordHash);
     if (!validPassword) {
+      writeAuditLog({
+        userId: user.id,
+        action: 'auth.login_failed',
+        resource: 'auth',
+        resourceId: user.id,
+        metadata: { reason: 'invalid_credentials' },
+        req
+      }).catch(() => {});
+
       return res.status(401).json({
         success: false,
         error: 'Invalid email or password',
@@ -309,8 +414,16 @@ router.post('/auth/login', async (req, res) => {
         .catch(() => {});
     }
 
-    const token = generateToken(user);
+    const { token, sessionId } = await createSessionForUser(user, req);
     setSessionCookie(res, token);
+
+    writeAuditLog({
+      userId: user.id,
+      action: 'auth.login_success',
+      resource: 'session',
+      resourceId: sessionId,
+      req
+    }).catch(() => {});
 
     res.json({
       success: true,
@@ -366,10 +479,30 @@ router.post('/auth/send-otp', async (req, res) => {
       });
     }
 
-    const existingUser = await prisma.user.findUnique({
-      where: { email: emailKey },
-      select: { id: true }
-    });
+    // Opportunistically purge expired OTP records without blocking the request
+    cleanupExpiredOtps().catch(() => {});
+
+    // Enforce per-email resend cooldown (60s) to mitigate OTP inbox flooding across rotating IPs
+    const OTP_COOLDOWN_MS = 60 * 1000;
+    if (typeof prisma.otp?.findUnique === 'function') {
+      const existingOtp = await prisma.otp.findUnique({
+        where: { email: emailKey },
+        select: { createdAt: true }
+      });
+      if (existingOtp?.createdAt) {
+        const elapsedMs = Date.now() - new Date(existingOtp.createdAt).getTime();
+        if (elapsedMs >= 0 && elapsedMs < OTP_COOLDOWN_MS) {
+          const retryAfterSeconds = Math.max(1, Math.ceil((OTP_COOLDOWN_MS - elapsedMs) / 1000));
+          res.set('Retry-After', String(retryAfterSeconds));
+          return res.status(429).json({
+            success: false,
+            error: `Please wait ${retryAfterSeconds}s before requesting another code.`,
+            code: 'OTP_COOLDOWN',
+            retryAfterSeconds
+          });
+        }
+      }
+    }
 
     // Generate cryptographically secure 6-digit OTP and store only keyed HMAC hash
     const otpCode = crypto.randomInt(100000, 1000000).toString();
@@ -413,9 +546,16 @@ router.post('/auth/send-otp', async (req, res) => {
       });
     }
 
+    writeAuditLog({
+      userId: null,
+      action: 'auth.otp_sent',
+      resource: 'otp',
+      resourceId: null,
+      req
+    }).catch(() => {});
+
     res.json({
       success: true,
-      isNewUser: !existingUser,
       message: 'Verification code sent!'
     });
   } catch (err) {
@@ -548,6 +688,15 @@ router.post('/auth/verify-otp', async (req, res) => {
     });
 
     if (txResult.outcome === 'TOO_MANY_ATTEMPTS') {
+      writeAuditLog({
+        userId: null,
+        action: 'auth.otp_failed',
+        resource: 'otp',
+        resourceId: null,
+        metadata: { reason: 'too_many_attempts' },
+        req
+      }).catch(() => {});
+
       return res.status(429).json({
         success: false,
         error: 'Too many invalid verification attempts. Please request a new code.',
@@ -572,6 +721,15 @@ router.post('/auth/verify-otp', async (req, res) => {
     }
 
     if (txResult.outcome !== 'OK') {
+      writeAuditLog({
+        userId: null,
+        action: 'auth.otp_failed',
+        resource: 'otp',
+        resourceId: null,
+        metadata: { reason: 'invalid_or_expired_otp' },
+        req
+      }).catch(() => {});
+
       return res.status(400).json({
         success: false,
         error: 'Invalid or expired verification code. Please check your email and try again.',
@@ -586,8 +744,18 @@ router.post('/auth/verify-otp', async (req, res) => {
         .catch(err => console.error('Welcome email failed:', err.message));
     }
 
-    const token = generateToken(user);
+    const { token, sessionId } = await createSessionForUser(user, req);
     setSessionCookie(res, token);
+
+    writeAuditLog({
+      userId: user.id,
+      action: 'auth.otp_verified',
+      resource: 'session',
+      resourceId: sessionId,
+      metadata: { isNewUser },
+      req
+    }).catch(() => {});
+
     res.json({
       success: true,
       token,
@@ -738,6 +906,7 @@ router.post('/auth/google', async (req, res) => {
     let user = await prisma.user.findUnique({
       where: { email: emailKey }
     });
+    let isNewUser = false;
 
     if (!user) {
       const displayName = (typeof payloadData.name === 'string' && payloadData.name.trim())
@@ -756,6 +925,7 @@ router.post('/auth/google', async (req, res) => {
           emailVerified: true
         }
       });
+      isNewUser = true;
 
       withCircuitBreaker('email', () => sendWelcomeEmail(user.email, user.name))
         .catch(err => console.error('Welcome email failed:', err.message));
@@ -772,8 +942,18 @@ router.post('/auth/google', async (req, res) => {
       });
     }
 
-    const token = generateToken(user);
+    const { token, sessionId } = await createSessionForUser(user, req);
     setSessionCookie(res, token);
+
+    writeAuditLog({
+      userId: user.id,
+      action: 'auth.google_login',
+      resource: 'session',
+      resourceId: sessionId,
+      metadata: { isNewUser, isMock: mockProfile !== undefined },
+      req
+    }).catch(() => {});
+
     res.json({
       success: true,
       token,
@@ -806,13 +986,7 @@ router.post('/auth/google', async (req, res) => {
  * JWT Authentication Middleware
  */
 const authenticateToken = async (req, res, next) => {
-  const authHeader = req.headers.authorization;
-  let token = '';
-  if (authHeader && typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
-    token = authHeader.slice(7).trim();
-  } else {
-    token = readCookieToken(req.headers.cookie);
-  }
+  const token = extractRequestToken(req);
   if (!token) {
     return res.status(401).json({
       success: false,
@@ -850,6 +1024,40 @@ const authenticateToken = async (req, res, next) => {
       });
     }
 
+    const sessionId = typeof verified.jti === 'string' && verified.jti ? verified.jti : null;
+    if (sessionId && typeof prisma.session?.findUnique === 'function') {
+      const session = await prisma.session.findUnique({
+        where: { id: sessionId },
+        select: { id: true, userId: true, revokedAt: true, expiresAt: true, lastSeenAt: true }
+      });
+
+      const now = Date.now();
+      const expiresMs = session?.expiresAt ? new Date(session.expiresAt).getTime() : 0;
+      if (
+        !session ||
+        session.userId !== verified.id ||
+        session.revokedAt ||
+        !Number.isFinite(expiresMs) ||
+        expiresMs <= now
+      ) {
+        return res.status(401).json({
+          success: false,
+          error: 'Invalid or expired session',
+          code: 'INVALID_TOKEN'
+        });
+      }
+
+      if (typeof prisma.session?.update === 'function') {
+        const lastSeenMs = session.lastSeenAt ? new Date(session.lastSeenAt).getTime() : 0;
+        if (!Number.isFinite(lastSeenMs) || now - lastSeenMs > SESSION_LAST_SEEN_THROTTLE_MS) {
+          prisma.session.update({
+            where: { id: sessionId },
+            data: { lastSeenAt: new Date(now) }
+          }).catch(() => {});
+        }
+      }
+    }
+
     const user = await prisma.user.findUnique({
       where: { id: verified.id },
       select: { id: true, name: true, email: true, points: true, picture: true, createdAt: true }
@@ -863,6 +1071,7 @@ const authenticateToken = async (req, res, next) => {
       });
     }
 
+    req.sessionId = sessionId;
     req.user = { ...user, role: resolveUserRole(user.email) };
     next();
   } catch (err) {
@@ -877,11 +1086,205 @@ const authenticateToken = async (req, res, next) => {
 
 /**
  * POST /api/auth/logout
- * Clears the HttpOnly session cookie
+ * Revokes the tracked server-side session (when present) and clears the HttpOnly cookie
  */
-router.post('/auth/logout', (req, res) => {
+router.post('/auth/logout', async (req, res) => {
+  let userId = null;
+  let sessionId = null;
+
+  try {
+    const token = extractRequestToken(req);
+    if (token) {
+      const verified = jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] });
+      if (verified && typeof verified.id === 'string' && verified.id) {
+        userId = verified.id;
+      }
+      if (verified && typeof verified.jti === 'string' && verified.jti) {
+        sessionId = verified.jti;
+      }
+      if (sessionId && userId && typeof prisma.session?.updateMany === 'function') {
+        const dbOnline = await ensureDbConnected();
+        if (dbOnline) {
+          await prisma.session.updateMany({
+            where: { id: sessionId, userId, revokedAt: null },
+            data: { revokedAt: new Date() }
+          });
+        }
+      }
+    }
+  } catch {
+    // Ignore invalid/expired tokens and DB errors on logout — still clear cookie
+  }
+
+  writeAuditLog({
+    userId,
+    action: 'auth.logout',
+    resource: 'session',
+    resourceId: sessionId,
+    req
+  }).catch(() => {});
+
   clearSessionCookie(res);
   res.json({ success: true, message: 'Signed out' });
+});
+
+/**
+ * GET /api/auth/sessions
+ * Lists active (non-revoked, unexpired) sessions for the authenticated user
+ */
+router.get('/auth/sessions', authenticateToken, async (req, res) => {
+  try {
+    if (typeof prisma.session?.findMany !== 'function') {
+      return res.json({ success: true, sessions: [] });
+    }
+
+    const rows = await prisma.session.findMany({
+      where: {
+        userId: req.user.id,
+        revokedAt: null,
+        expiresAt: { gt: new Date() }
+      },
+      orderBy: { lastSeenAt: 'desc' },
+      select: {
+        id: true,
+        userAgent: true,
+        ipAddress: true,
+        createdAt: true,
+        lastSeenAt: true,
+        expiresAt: true
+      }
+    });
+
+    const sessions = rows.map((s) => ({
+      id: s.id,
+      userAgent: s.userAgent,
+      ipAddress: s.ipAddress,
+      createdAt: s.createdAt,
+      lastSeenAt: s.lastSeenAt,
+      expiresAt: s.expiresAt,
+      isCurrent: Boolean(req.sessionId && s.id === req.sessionId)
+    }));
+
+    res.json({ success: true, sessions });
+  } catch (err) {
+    console.error('❌ List sessions error:', err.message);
+    res.status(500).json({
+      success: false,
+      error: 'Failed to load active sessions',
+      code: 'SESSIONS_LIST_FAILED'
+    });
+  }
+});
+
+/**
+ * POST /api/auth/sessions/revoke-others
+ * Revokes all active sessions for the authenticated user except the current session
+ */
+router.post('/auth/sessions/revoke-others', authenticateToken, async (req, res) => {
+  try {
+    if (typeof prisma.session?.updateMany !== 'function') {
+      return res.json({ success: true, revokedCount: 0 });
+    }
+
+    const where = {
+      userId: req.user.id,
+      revokedAt: null
+    };
+    if (req.sessionId) {
+      where.id = { not: req.sessionId };
+    }
+
+    const result = await prisma.session.updateMany({
+      where,
+      data: { revokedAt: new Date() }
+    });
+
+    const revokedCount = result?.count ?? 0;
+
+    writeAuditLog({
+      userId: req.user.id,
+      action: 'session.revoke_others',
+      resource: 'session',
+      resourceId: req.sessionId || null,
+      metadata: { revokedCount },
+      req
+    }).catch(() => {});
+
+    res.json({ success: true, revokedCount });
+  } catch (err) {
+    console.error('❌ Revoke other sessions error:', err.message);
+    res.status(500).json({
+      success: false,
+      error: 'Failed to revoke other sessions',
+      code: 'SESSION_REVOKE_OTHERS_FAILED'
+    });
+  }
+});
+
+/**
+ * DELETE /api/auth/sessions/:sessionId
+ * Revokes a specific active session owned by the authenticated user
+ */
+router.delete('/auth/sessions/:sessionId', authenticateToken, async (req, res) => {
+  try {
+    const rawId = req.params?.sessionId;
+    const sessionId = typeof rawId === 'string' ? rawId.trim() : '';
+    if (!sessionId || sessionId.length > 128) {
+      return res.status(400).json({
+        success: false,
+        error: 'Invalid session identifier',
+        code: 'INVALID_SESSION_ID'
+      });
+    }
+
+    if (typeof prisma.session?.updateMany !== 'function') {
+      return res.status(404).json({
+        success: false,
+        error: 'Session not found or already revoked',
+        code: 'SESSION_NOT_FOUND'
+      });
+    }
+
+    const result = await prisma.session.updateMany({
+      where: {
+        id: sessionId,
+        userId: req.user.id,
+        revokedAt: null
+      },
+      data: { revokedAt: new Date() }
+    });
+
+    if (!result || result.count === 0) {
+      return res.status(404).json({
+        success: false,
+        error: 'Session not found or already revoked',
+        code: 'SESSION_NOT_FOUND'
+      });
+    }
+
+    const isCurrent = Boolean(req.sessionId && sessionId === req.sessionId);
+    if (isCurrent) {
+      clearSessionCookie(res);
+    }
+
+    writeAuditLog({
+      userId: req.user.id,
+      action: 'session.revoke',
+      resource: 'session',
+      resourceId: sessionId,
+      metadata: { isCurrent },
+      req
+    }).catch(() => {});
+
+    res.json({ success: true, revokedId: sessionId, isCurrent });
+  } catch (err) {
+    console.error('❌ Revoke session error:', err.message);
+    res.status(500).json({
+      success: false,
+      error: 'Failed to revoke session',
+      code: 'SESSION_REVOKE_FAILED'
+    });
+  }
 });
 
 /**
@@ -964,5 +1367,6 @@ module.exports = {
   authenticateToken,
   requireRole,
   resolveUserRole,
-  JWT_SECRET
+  JWT_SECRET,
+  cleanupExpiredOtps
 };

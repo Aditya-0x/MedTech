@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import Tooltip from './Tooltip';
 
 const ALLOWED_IMAGE_TYPES = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif'];
 const MAX_IMAGE_SIZE = 10 * 1024 * 1024; // 10MB
@@ -17,8 +18,25 @@ export default function ClaimInput({
   uploadAriaLabel = 'Add screenshot',
   inputAriaLabel = 'Medical claim input',
   minLength = 10,
+  draftKey = '',
 }) {
-  const [claim, setClaim] = useState('');
+  const storageKey = draftKey ? `medverify_draft_${draftKey}` : '';
+  const [claim, setClaim] = useState(() => {
+    if (!storageKey) return '';
+    try {
+      return sessionStorage.getItem(storageKey) || '';
+    } catch {
+      return '';
+    }
+  });
+  const [draftRestored, setDraftRestored] = useState(() => {
+    if (!storageKey) return false;
+    try {
+      return Boolean(sessionStorage.getItem(storageKey)?.trim());
+    } catch {
+      return false;
+    }
+  });
   const [file, setFile] = useState(null);
   const [preview, setPreview] = useState(null);
   const [dragOver, setDragOver] = useState(false);
@@ -29,9 +47,24 @@ export default function ClaimInput({
   useEffect(() => {
     if (suggestedClaim) {
       setClaim(suggestedClaim);
+      setDraftRestored(false);
       textInputRef.current?.focus();
     }
   }, [suggestedClaim]);
+
+  // Autosave text-only draft in sessionStorage (never store uploaded images for ZDR/PHI safety)
+  useEffect(() => {
+    if (!storageKey) return;
+    try {
+      if (claim.trim()) {
+        sessionStorage.setItem(storageKey, claim);
+      } else {
+        sessionStorage.removeItem(storageKey);
+      }
+    } catch {
+      // Ignore quota/storage errors in restricted browsing modes
+    }
+  }, [claim, storageKey]);
 
   const handleFile = useCallback((candidate) => {
     if (!candidate) return;
@@ -83,6 +116,12 @@ export default function ClaimInput({
 
     // Reset input immediately after sending so the docked bar opens empty for follow-ups
     setClaim('');
+    setDraftRestored(false);
+    if (storageKey) {
+      try {
+        sessionStorage.removeItem(storageKey);
+      } catch {}
+    }
     clearFile();
   };
 
@@ -144,32 +183,37 @@ export default function ClaimInput({
         />
 
         {/* "+" attachment button */}
-        <button
-          type="button"
-          id="add-screenshot-btn"
-          onClick={() => fileInputRef.current?.click()}
-          disabled={isLoading}
-          title={uploadTitle}
-          aria-label={uploadAriaLabel}
-          className={`${buttonSizeClasses} shrink-0 rounded-full hover:bg-black/[0.05] dark:hover:bg-white/[0.08] text-on-surface-variant dark:text-white/75 hover:text-primary dark:hover:text-primary-fixed flex items-center justify-center transition-colors disabled:opacity-45 cursor-pointer`}
-        >
-          <span className="material-symbols-outlined text-[21px]">add</span>
-        </button>
+        <Tooltip content={uploadTitle} position="top" className="shrink-0">
+          <button
+            type="button"
+            id="add-screenshot-btn"
+            onClick={() => fileInputRef.current?.click()}
+            disabled={isLoading}
+            title={uploadTitle}
+            aria-label={uploadAriaLabel}
+            className={`${buttonSizeClasses} shrink-0 rounded-full hover:bg-black/[0.05] dark:hover:bg-white/[0.08] text-on-surface-variant dark:text-white/75 hover:text-primary dark:hover:text-primary-fixed flex items-center justify-center transition-colors disabled:opacity-45 cursor-pointer`}
+          >
+            <span className="material-symbols-outlined text-[21px]">add</span>
+          </button>
+        </Tooltip>
 
         {/* Attached screenshot chip */}
         {preview && (
           <div className="shrink-0 flex items-center gap-2 bg-surface-container-low border border-outline-variant/40 rounded-full pl-1 pr-2 py-1 max-w-[165px]">
             <img src={preview} alt="Attached screenshot" width="24" height="24" loading="lazy" decoding="async" className="w-6 h-6 rounded-full object-cover shrink-0" />
             <span className="font-body text-xs text-on-surface truncate hidden sm:inline">{file?.name}</span>
-            <button
-              type="button"
-              onClick={clearFile}
-              disabled={isLoading}
-              aria-label="Remove screenshot"
-              className="w-4 h-4 shrink-0 rounded-full bg-surface-container-high hover:bg-error-container text-on-surface-variant hover:text-error flex items-center justify-center transition-colors cursor-pointer"
-            >
-              <span className="material-symbols-outlined text-[12px]">close</span>
-            </button>
+            <Tooltip content="Remove screenshot" position="top" className="shrink-0">
+              <button
+                type="button"
+                onClick={clearFile}
+                disabled={isLoading}
+                title="Remove screenshot"
+                aria-label="Remove screenshot"
+                className="w-4 h-4 shrink-0 rounded-full bg-surface-container-high hover:bg-error-container text-on-surface-variant hover:text-error flex items-center justify-center transition-colors cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-[12px]">close</span>
+              </button>
+            </Tooltip>
           </div>
         )}
 
@@ -181,7 +225,10 @@ export default function ClaimInput({
           type="text"
           autoComplete="off"
           value={claim}
-          onChange={(e) => setClaim(e.target.value)}
+          onChange={(e) => {
+            setClaim(e.target.value);
+            if (draftRestored) setDraftRestored(false);
+          }}
           placeholder={file ? attachedPlaceholder : placeholder}
           maxLength={1000}
           disabled={isLoading}
@@ -191,16 +238,18 @@ export default function ClaimInput({
 
         {/* Submit CTA or Stop Square button while loading (mirrors Gemini bottom pill) */}
         {isLoading && onStop ? (
-          <button
-            id="stop-loading-btn"
-            type="button"
-            onClick={onStop}
-            title="Stop"
-            aria-label="Stop request"
-            className={`${buttonSizeClasses} shrink-0 rounded-full bg-black/[0.07] dark:bg-white/[0.12] hover:bg-black/[0.12] dark:hover:bg-white/[0.2] text-on-surface dark:text-white flex items-center justify-center transition-colors cursor-pointer`}
-          >
-            <span className="w-3 h-3 rounded-[3px] bg-current" aria-hidden="true" />
-          </button>
+          <Tooltip content="Stop request" position="top" className="shrink-0">
+            <button
+              id="stop-loading-btn"
+              type="button"
+              onClick={onStop}
+              title="Stop"
+              aria-label="Stop request"
+              className={`${buttonSizeClasses} shrink-0 rounded-full bg-black/[0.07] dark:bg-white/[0.12] hover:bg-black/[0.12] dark:hover:bg-white/[0.2] text-on-surface dark:text-white flex items-center justify-center transition-colors cursor-pointer`}
+            >
+              <span className="w-3 h-3 rounded-[3px] bg-current" aria-hidden="true" />
+            </button>
+          </Tooltip>
         ) : (
           <button
             id="verify-claim-btn"
@@ -218,6 +267,29 @@ export default function ClaimInput({
           </button>
         )}
       </form>
+
+      {draftRestored && claim.trim() && (
+        <div className="mt-2 flex items-center justify-center gap-2 font-ui text-[11px] text-on-surface-variant/75 dark:text-white/55">
+          <span>Draft restored</span>
+          <span aria-hidden="true">·</span>
+          <button
+            type="button"
+            onClick={() => {
+              setClaim('');
+              setDraftRestored(false);
+              if (storageKey) {
+                try {
+                  sessionStorage.removeItem(storageKey);
+                } catch {}
+              }
+              textInputRef.current?.focus();
+            }}
+            className="text-primary dark:text-primary-fixed hover:underline font-medium cursor-pointer"
+          >
+            Clear
+          </button>
+        </div>
+      )}
 
       {fileError && (
         <div

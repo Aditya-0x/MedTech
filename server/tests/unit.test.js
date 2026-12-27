@@ -601,12 +601,28 @@ test.describe('Full App & Auth/History Route Smoke Checks', () => {
               createdAt: new Date().toISOString(),
             };
           }
+          if (where.id === 'user-2' || where.email === 'other@medverify.test') {
+            return {
+              id: 'user-2',
+              name: 'Other User',
+              email: 'other@medverify.test',
+              points: 0,
+              picture: null,
+              createdAt: new Date().toISOString(),
+            };
+          }
           return null;
         },
         update: async ({ data }) => {
           if (data?.points?.increment) userPoints += data.points.increment;
           return { points: userPoints };
         },
+        create: async ({ data }) => ({
+          id: `user-new-${Date.now()}`,
+          ...data,
+          picture: null,
+          createdAt: new Date().toISOString(),
+        }),
       },
       history: {
         findMany: async ({ where } = {}) =>
@@ -643,6 +659,81 @@ test.describe('Full App & Auth/History Route Smoke Checks', () => {
           return { count: before - mockHistoryItems.length };
         },
       },
+      otp: {
+        _store: new Map(),
+        async findUnique({ where } = {}) {
+          return this._store.get(where?.email) || null;
+        },
+        async upsert({ where, update, create } = {}) {
+          const existing = this._store.get(where?.email);
+          const next = existing ? { ...existing, ...update } : { ...create, createdAt: create?.createdAt || new Date() };
+          this._store.set(where?.email, next);
+          return next;
+        },
+        async deleteMany({ where } = {}) {
+          let count = 0;
+          for (const [k, v] of this._store.entries()) {
+            const expiredMatch = where?.expiresAt?.lt && v.expiresAt < where.expiresAt.lt;
+            const idMatch = where?.id && v.id === where.id;
+            if (expiredMatch || idMatch) {
+              this._store.delete(k);
+              count += 1;
+            }
+          }
+          return { count };
+        },
+      },
+      session: {
+        _store: new Map(),
+        async create({ data }) {
+          const row = { ...data, createdAt: data.createdAt || new Date(), lastSeenAt: data.lastSeenAt || new Date(), revokedAt: null };
+          this._store.set(row.id, row);
+          return row;
+        },
+        async findUnique({ where }) {
+          return this._store.get(where?.id) || null;
+        },
+        async findMany({ where } = {}) {
+          const rows = [];
+          for (const row of this._store.values()) {
+            if (where?.userId && row.userId !== where.userId) continue;
+            if (where?.revokedAt === null && row.revokedAt !== null) continue;
+            if (where?.expiresAt?.gt && !(row.expiresAt > where.expiresAt.gt)) continue;
+            rows.push(row);
+          }
+          return rows.sort((a, b) => new Date(b.lastSeenAt) - new Date(a.lastSeenAt));
+        },
+        async update({ where, data }) {
+          const row = this._store.get(where?.id);
+          if (!row) throw new Error('Not found');
+          const next = { ...row, ...data };
+          this._store.set(where.id, next);
+          return next;
+        },
+        async updateMany({ where, data }) {
+          let count = 0;
+          for (const [id, row] of this._store.entries()) {
+            if (where?.id && typeof where.id === 'string' && row.id !== where.id) continue;
+            if (where?.id?.not && row.id === where.id.not) continue;
+            if (where?.userId && row.userId !== where.userId) continue;
+            if (where?.revokedAt === null && row.revokedAt !== null) continue;
+            this._store.set(id, { ...row, ...data });
+            count += 1;
+          }
+          return { count };
+        },
+      },
+      auditLog: {
+        _rows: [],
+        async findFirst() {
+          return this._rows.length > 0 ? { entryHash: this._rows[this._rows.length - 1].entryHash } : null;
+        },
+        async create({ data }) {
+          const row = { id: `audit-${this._rows.length + 1}`, ...data };
+          this._rows.push(row);
+          return row;
+        },
+      },
     };
     mockPrisma.$transaction = async (callback) => callback(mockPrisma);
 
@@ -664,6 +755,11 @@ test.describe('Full App & Auth/History Route Smoke Checks', () => {
       sendOtpEmail: async () => true,
       sendContactEmail: async () => true,
     });
+
+    // Clear modules that transitively imported prisma/db before mocks were installed
+    for (const rel of ['../utils/auditLog.js', '../routes/auth.js', '../routes/verify.js', '../routes/history.js', '../index.js']) {
+      delete require.cache[require.resolve(path.resolve(__dirname, rel))];
+    }
 
     const app = require('../index');
     ({ server, baseUrl } = await startServer(app));
@@ -864,5 +960,192 @@ test.describe('Full App & Auth/History Route Smoke Checks', () => {
     }
     assert.equal(q.get(jid).status, 'completed');
     assert.equal(tries, 2);
+  });
+
+  test('enforces /api/verify/async auth, ownership, quota, max claim length, protects active jobs during pruning, and keeps login error uniform', async () => {
+    const jwt = require('jsonwebtoken');
+    const ownerToken = jwt.sign({ id: 'user-1', email: 'clinician@medverify.test', name: 'Dr. Test' }, process.env.JWT_SECRET, { algorithm: 'HS256', expiresIn: '1h' });
+    const otherToken = jwt.sign({ id: 'user-2', email: 'other@medverify.test', name: 'Other' }, process.env.JWT_SECRET, { algorithm: 'HS256', expiresIn: '1h' });
+
+    // 1. /api/verify/async requires auth and rejects oversized claims (> 5000 chars)
+    const unauthAsync = await fetch(`${baseUrl}/api/verify/async`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ claim: 'Regular exercise lowers blood pressure.' }),
+    });
+    assert.equal(unauthAsync.status, 401);
+
+    const oversizedRes = await fetch(`${baseUrl}/api/verify/async`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ownerToken}` },
+      body: JSON.stringify({ claim: 'a'.repeat(5001) }),
+    });
+    assert.equal(oversizedRes.status, 400);
+    const oversizedData = await oversizedRes.json();
+    assert.equal(oversizedData.code, 'CLAIM_TOO_LONG');
+
+    // Job ownership enforced on GET /api/jobs/:jobId
+    const enqueueRes = await fetch(`${baseUrl}/api/verify/async`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ownerToken}` },
+      body: JSON.stringify({ claim: 'Metformin lowers fasting glucose in type 2 diabetes.' }),
+    });
+    assert.equal(enqueueRes.status, 202);
+    const { jobId } = await enqueueRes.json();
+    const otherJobRes = await fetch(`${baseUrl}/api/jobs/${jobId}`, { headers: { Authorization: `Bearer ${otherToken}` } });
+    assert.equal(otherJobRes.status, 404);
+    const ownJobRes = await fetch(`${baseUrl}/api/jobs/${jobId}`, { headers: { Authorization: `Bearer ${ownerToken}` } });
+    assert.equal(ownJobRes.status, 200);
+
+    // 2. JobQueue._prune() never evicts queued/running jobs when full
+    const { JobQueue } = require('../utils/jobQueue');
+    const q = new JobQueue({ concurrency: 1, maxJobs: 2 });
+    let releaseFirst;
+    const gate = new Promise((resolve) => { releaseFirst = resolve; });
+    const firstId = q.enqueue('slow', () => gate);
+    const secondId = q.enqueue('queued-2', async () => 'done-2');
+    const thirdId = q.enqueue('queued-3', async () => 'done-3');
+    assert.ok(q.get(firstId), 'Active running job must not be evicted');
+    assert.ok(q.get(secondId), 'Queued job must not be evicted');
+    assert.ok(q.get(thirdId), 'New job must be tracked');
+    releaseFirst('done-1');
+    for (let i = 0; i < 40; i++) {
+      await new Promise((r) => setTimeout(r, 15));
+      if (q.get(thirdId)?.status === 'completed') break;
+    }
+    assert.equal(q.get(firstId).status, 'completed');
+    assert.equal(q.get(thirdId).status, 'completed');
+
+    // 3. POST /api/auth/login returns uniform 401 INVALID_CREDENTIALS for missing account (with dummy hash timing guard)
+    const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'nonexistent@medverify.test', password: 'SomePassword123!' }),
+    });
+    assert.equal(loginRes.status, 401);
+    const loginData = await loginRes.json();
+    assert.equal(loginData.code, 'INVALID_CREDENTIALS');
+    assert.equal(loginData.error, 'Invalid email or password');
+
+    // 4. POST /api/auth/send-otp enforces 60s per-email resend cooldown and omits isNewUser
+    const firstOtpRes = await fetch(`${baseUrl}/api/auth/send-otp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'cooldown-test@medverify.test' }),
+    });
+    assert.equal(firstOtpRes.status, 200);
+    const firstOtpData = await firstOtpRes.json();
+    assert.equal('isNewUser' in firstOtpData, false, 'send-otp must not leak isNewUser');
+    const secondOtpRes = await fetch(`${baseUrl}/api/auth/send-otp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'cooldown-test@medverify.test' }),
+    });
+    assert.equal(secondOtpRes.status, 429);
+    assert.ok(Number(secondOtpRes.headers.get('retry-after')) >= 1);
+    assert.equal((await secondOtpRes.json()).code, 'OTP_COOLDOWN');
+  });
+
+  test('supports uniform register 202, session revocation, singleflight ttlCache, hash-chained audit logs, and GET /api/history/:id', async () => {
+    const { TtlCache } = require('../utils/ttlCache');
+    const { writeAuditLog, verifyAuditChain } = require('../utils/auditLog');
+    const { hashPassword } = require('../utils/passwordHash');
+
+    // 1. TtlCache singleflight coalescing + jitter clamping
+    const sfCache = new TtlCache({ maxEntries: 10, defaultTtlMs: 5000, jitterRatio: 0.1 });
+    let loads = 0;
+    const loader = async () => {
+      loads += 1;
+      await new Promise((r) => setTimeout(r, 20));
+      return { ok: true };
+    };
+    const [r1, r2, r3] = await Promise.all([
+      sfCache.getOrLoad('k1', loader),
+      sfCache.getOrLoad('k1', loader),
+      sfCache.getOrLoad('k1', loader),
+    ]);
+    assert.equal(loads, 1, 'Concurrent getOrLoad calls must coalesce into one load');
+    assert.deepEqual(r1, { ok: true });
+    assert.deepEqual(r2, r3);
+
+    // 2. Uniform 202 on POST /api/auth/register for new & duplicate emails
+    const regNew = await fetch(`${baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'New User', email: 'newuser@medverify.test', password: 'StrongPassword!99' }),
+    });
+    assert.equal(regNew.status, 202);
+    const regDup = await fetch(`${baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Dup User', email: 'clinician@medverify.test', password: 'StrongPassword!99' }),
+    });
+    assert.equal(regDup.status, 202);
+    const newData = await regNew.json();
+    const dupData = await regDup.json();
+    assert.equal(newData.message, dupData.message);
+    assert.equal(newData.token, undefined);
+    assert.equal(dupData.token, undefined);
+
+    // 3. Server-side session listing & immediate revocation on DELETE /api/auth/sessions/:id
+    const { prisma } = require('../prisma/client');
+    const pwHash = await hashPassword('ClinicianPass!2026');
+    const origFindUnique = prisma.user.findUnique;
+    prisma.user.findUnique = async ({ where }) => {
+      if (where?.email === 'clinician@medverify.test' || where?.id === 'user-1') {
+        return { id: 'user-1', name: 'Dr. Test', email: 'clinician@medverify.test', passwordHash: pwHash, points: 0, picture: null };
+      }
+      return origFindUnique({ where });
+    };
+    try {
+      const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'User-Agent': 'Mozilla/5.0 Chrome/130 Windows' },
+        body: JSON.stringify({ email: 'clinician@medverify.test', password: 'ClinicianPass!2026' }),
+      });
+      assert.equal(loginRes.status, 200);
+      const { token } = await loginRes.json();
+      const authHeaders = { Authorization: `Bearer ${token}` };
+
+      const sessionsRes = await fetch(`${baseUrl}/api/auth/sessions`, { headers: authHeaders });
+      assert.equal(sessionsRes.status, 200);
+      const { sessions } = await sessionsRes.json();
+      assert.ok(sessions.some((s) => s.isCurrent === true));
+      const currentSession = sessions.find((s) => s.isCurrent);
+
+      const revokeRes = await fetch(`${baseUrl}/api/auth/sessions/${currentSession.id}`, { method: 'DELETE', headers: authHeaders });
+      assert.equal(revokeRes.status, 200);
+
+      const meAfterRevoke = await fetch(`${baseUrl}/api/auth/me`, { headers: authHeaders });
+      assert.equal(meAfterRevoke.status, 401, 'Revoked session JWT must be rejected immediately');
+
+      // 4. GET /api/history/:id permalink
+      const jwt = require('jsonwebtoken');
+      const permToken = jwt.sign({ id: 'user-1', email: 'clinician@medverify.test', name: 'Dr. Test' }, process.env.JWT_SECRET, { algorithm: 'HS256', expiresIn: '1h' });
+      const createdSave = await (await fetch(`${baseUrl}/api/history`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${permToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ report: { claim: 'Regular sleep supports immune function', verdict: { verdict: 'TRUE', confidence: 90 }, sources: [] } }),
+      })).json();
+      const permRes = await fetch(`${baseUrl}/api/history/${createdSave.report.id}`, { headers: { Authorization: `Bearer ${permToken}` } });
+      assert.equal(permRes.status, 200);
+      assert.equal((await permRes.json()).report.id, createdSave.report.id);
+      const permMissing = await fetch(`${baseUrl}/api/history/nonexistent-id`, { headers: { Authorization: `Bearer ${permToken}` } });
+      assert.equal(permMissing.status, 404);
+    } finally {
+      prisma.user.findUnique = origFindUnique;
+    }
+
+    // 5. Hash-chained AuditLog verification & tamper detection (isolated from async background logs)
+    await new Promise((r) => setTimeout(r, 30));
+    prisma.auditLog._rows = [];
+    await writeAuditLog({ userId: 'user-1', action: 'test.one', resource: 'system', metadata: { b: 2, a: 1 } });
+    await writeAuditLog({ userId: 'user-1', action: 'test.two', resource: 'system', metadata: { ok: true } });
+    const rows = prisma.auditLog._rows;
+    assert.equal(rows.length, 2);
+    assert.equal(verifyAuditChain(rows).valid, true);
+    const tampered = rows.map((r, i) => (i === 0 ? { ...r, action: 'tampered' } : r));
+    assert.equal(verifyAuditChain(tampered).valid, false);
+    assert.equal(verifyAuditChain(tampered).brokenIndex, 0);
   });
 });

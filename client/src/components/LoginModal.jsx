@@ -2,11 +2,10 @@ import React, { useEffect, useRef, useState } from 'react';
 import { API_BASE, parseJsonSafe } from '../utils/api';
 
 export default function LoginModal({ isOpen, onClose, onLoginSuccess, theme, onToggleTheme }) {
-  const [step, setStep] = useState('email'); // 'email' | 'name' | 'otp'
+  const [step, setStep] = useState('email'); // 'email' | 'otp' | 'name'
   const [email, setEmail] = useState('');
   const [name, setName] = useState('');
   const [otp, setOtp] = useState('');
-  const [isNewUser, setIsNewUser] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [notice, setNotice] = useState(null);
@@ -15,6 +14,14 @@ export default function LoginModal({ isOpen, onClose, onLoginSuccess, theme, onT
 
   const onLoginSuccessRef = useRef(onLoginSuccess);
   onLoginSuccessRef.current = onLoginSuccess;
+  const emailInputRef = useRef(null);
+
+  useEffect(() => {
+    if (isOpen && step === 'email' && !loading) {
+      const frame = requestAnimationFrame(() => emailInputRef.current?.focus());
+      return () => cancelAnimationFrame(frame);
+    }
+  }, [isOpen, step, loading]);
 
   useEffect(() => {
     if (resendTimer <= 0) return;
@@ -159,14 +166,9 @@ export default function LoginModal({ isOpen, onClose, onLoginSuccess, theme, onT
       if (!res.ok) throw new Error(data.error || 'Failed to generate security code');
 
       setEmail(trimmedEmail);
-      setIsNewUser(data.isNewUser);
+      setOtp('');
       setResendTimer(60);
-
-      if (data.isNewUser) {
-        setStep('name');
-      } else {
-        setStep('otp');
-      }
+      setStep('otp');
     } catch (err) {
       setError(err.message || 'Verification email failed to send. Check server connection.');
     } finally {
@@ -174,17 +176,36 @@ export default function LoginModal({ isOpen, onClose, onLoginSuccess, theme, onT
     }
   };
 
-  const handleNameSubmit = (e) => {
+  const handleNameSubmit = async (e) => {
     e.preventDefault();
     const trimmedName = name.trim();
     if (!trimmedName) {
       setError('Please enter your full name.');
       return;
     }
+
+    setLoading(true);
     setError(null);
     setNotice(null);
-    setName(trimmedName);
-    setStep('otp');
+    try {
+      const res = await fetch(`${API_BASE}/auth/verify-otp`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: email.trim(),
+          otp: otp.trim(),
+          name: trimmedName
+        })
+      });
+      const data = await parseJsonSafe(res);
+      if (!res.ok) throw new Error(data.error || 'Profile setup failed');
+      onLoginSuccess(data.user);
+    } catch (err) {
+      setError(err.message || 'Unable to finish creating your profile. Please try again.');
+    } finally {
+      setLoading(false);
+    }
   };
 
   const handleVerifyOtp = async (e) => {
@@ -203,12 +224,17 @@ export default function LoginModal({ isOpen, onClose, onLoginSuccess, theme, onT
         body: JSON.stringify({
           email: email.trim(),
           otp: trimmedOtp,
-          name: name.trim()
+          ...(name.trim() ? { name: name.trim() } : {})
         })
       });
       const data = await parseJsonSafe(res);
+      if (!res.ok && data.code === 'MISSING_NAME') {
+        setNotice('Code verified! Enter your name to finish creating your profile.');
+        setStep('name');
+        return;
+      }
       if (!res.ok) throw new Error(data.error || 'Verification failed');
-      onLoginSuccess(data.user, data.token);
+      onLoginSuccess(data.user);
     } catch (err) {
       setError(err.message || 'Verification failed. Please double check the OTP.');
     } finally {
@@ -282,6 +308,7 @@ export default function LoginModal({ isOpen, onClose, onLoginSuccess, theme, onT
                   <div className="flex flex-col gap-1.5">
                     <label htmlFor="login-email-input" className="font-body text-sm font-bold text-on-surface">Email Address</label>
                     <input
+                      ref={emailInputRef}
                       id="login-email-input"
                       type="email"
                       placeholder="e.g. aditya@medverify.org"
@@ -299,9 +326,6 @@ export default function LoginModal({ isOpen, onClose, onLoginSuccess, theme, onT
 
               {step === 'name' && (
                 <form onSubmit={handleNameSubmit} className="flex flex-col gap-4">
-                  <div className="bg-surface-container-low p-4 rounded-lg font-body text-sm text-on-surface mb-2">
-                    ✨ Welcome! Your email is not registered yet. Please enter your name to set up a free profile.
-                  </div>
                   <div className="flex flex-col gap-1.5">
                     <label htmlFor="login-name-input" className="font-body text-sm font-bold text-on-surface">Full Name</label>
                     <input
@@ -315,7 +339,7 @@ export default function LoginModal({ isOpen, onClose, onLoginSuccess, theme, onT
                     />
                   </div>
                   <button type="submit" className="bg-primary-container text-white py-3 rounded-full font-body font-medium hover:bg-primary-container/90 transition-colors w-full mt-2">
-                    Next: Enter Security Code ➔
+                    Complete Profile & Sign In ➔
                   </button>
                   <button
                     type="button"
@@ -323,7 +347,7 @@ export default function LoginModal({ isOpen, onClose, onLoginSuccess, theme, onT
                     onClick={() => {
                       setError(null);
                       setNotice(null);
-                      setStep('email');
+                      setStep('otp');
                     }}
                   >
                     <span className="material-symbols-outlined text-[16px]">arrow_back</span> Back
@@ -360,7 +384,7 @@ export default function LoginModal({ isOpen, onClose, onLoginSuccess, theme, onT
                       onClick={() => {
                         setError(null);
                         setNotice(null);
-                        setStep(isNewUser ? 'name' : 'email');
+                        setStep('email');
                       }}
                     >
                       <span className="material-symbols-outlined text-[16px]">arrow_back</span> Back

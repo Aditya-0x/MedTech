@@ -24,6 +24,23 @@ model User {
   updatedAt     DateTime  @updatedAt
 
   history       History[]
+  sessions      Session[]
+}
+
+model Session {
+  id         String    @id // JWT jti
+  userId     String
+  userAgent  String?
+  ipAddress  String?
+  createdAt  DateTime  @default(now())
+  lastSeenAt DateTime  @default(now())
+  expiresAt  DateTime
+  revokedAt  DateTime?
+
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, revokedAt])
+  @@index([expiresAt])
 }
 
 model History {
@@ -63,6 +80,8 @@ model AuditLog {
   metadata  Json?
   ipAddress String?
   userAgent String?
+  prevHash  String?
+  entryHash String?
   createdAt DateTime @default(now())
 
   @@index([userId, createdAt(sort: Desc)])

@@ -29,8 +29,33 @@ const CHANNELS = [
   },
 ];
 
+const CONTACT_DRAFT_KEY = 'medverify_draft_contact';
+
+function readContactDraft() {
+  try {
+    const raw = sessionStorage.getItem(CONTACT_DRAFT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 export default function Contact({ user, theme = 'dark' }) {
-  const [formData, setFormData] = useState({ name: '', email: '', subject: '', message: '' });
+  const [formData, setFormData] = useState(() => {
+    const saved = readContactDraft();
+    return {
+      name: saved?.name || '',
+      email: saved?.email || '',
+      subject: saved?.subject || '',
+      message: saved?.message || '',
+    };
+  });
+  const [draftRestored, setDraftRestored] = useState(() => {
+    const saved = readContactDraft();
+    return Boolean(saved?.subject?.trim() || saved?.message?.trim());
+  });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [success, setSuccess] = useState(false);
@@ -44,6 +69,29 @@ export default function Contact({ user, theme = 'dark' }) {
       }));
     }
   }, [user]);
+
+  // Autosave contact draft in sessionStorage (clears on successful submit)
+  useEffect(() => {
+    try {
+      const hasContent =
+        formData.subject.trim() ||
+        formData.message.trim() ||
+        (!user && (formData.name.trim() || formData.email.trim()));
+      if (hasContent) {
+        sessionStorage.setItem(
+          CONTACT_DRAFT_KEY,
+          JSON.stringify({
+            name: user ? '' : formData.name,
+            email: user ? '' : formData.email,
+            subject: formData.subject,
+            message: formData.message,
+          })
+        );
+      } else {
+        sessionStorage.removeItem(CONTACT_DRAFT_KEY);
+      }
+    } catch {}
+  }, [formData, user]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -62,6 +110,10 @@ export default function Contact({ user, theme = 'dark' }) {
       if (!res.ok) throw new Error(data.error || 'Failed to submit message');
 
       setSuccess(true);
+      setDraftRestored(false);
+      try {
+        sessionStorage.removeItem(CONTACT_DRAFT_KEY);
+      } catch {}
       setFormData({
         name: user?.name || '',
         email: user?.email || '',
@@ -149,9 +201,35 @@ export default function Contact({ user, theme = 'dark' }) {
 
         {/* Right: Clean Frosted Contact Form */}
         <GlassCard as="section" className="lg:col-span-7 p-5 sm:p-6">
-          <h2 className="font-ui text-base font-semibold tracking-[-0.02em] text-on-surface dark:text-white mb-4">
-            Send a Message
-          </h2>
+          <div className="flex items-center justify-between gap-2 mb-4">
+            <h2 className="font-ui text-base font-semibold tracking-[-0.02em] text-on-surface dark:text-white">
+              Send a Message
+            </h2>
+            {draftRestored && (
+              <div className="flex items-center gap-1.5 font-ui text-[11px] text-on-surface-variant/75 dark:text-white/55">
+                <span>Draft restored</span>
+                <span aria-hidden="true">·</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDraftRestored(false);
+                    try {
+                      sessionStorage.removeItem(CONTACT_DRAFT_KEY);
+                    } catch {}
+                    setFormData({
+                      name: user?.name || '',
+                      email: user?.email || '',
+                      subject: '',
+                      message: '',
+                    });
+                  }}
+                  className="text-primary dark:text-primary-fixed hover:underline font-medium cursor-pointer"
+                >
+                  Clear
+                </button>
+              </div>
+            )}
+          </div>
 
           {success && (
             <div className="rounded-2xl p-4 mb-5 flex items-start gap-2.5 bg-emerald-500/12 border border-emerald-500/25 text-emerald-800 dark:text-primary-fixed">

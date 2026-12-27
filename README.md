@@ -21,12 +21,14 @@ Med-Verify Pro is an AI-powered clinical fact-checking and generic medicine disc
 *   **Atmospheric Frosted UI:**
     *   Expandable left navigation rail ([`Sidebar`](client/src/components/Sidebar.jsx), [`SidebarIcons`](client/src/components/SidebarIcons.jsx)) with abstract geometric SVG glyphs, Dark/Light atmospheric radial surfaces ([`GlassPrimitives`](client/src/components/GlassPrimitives.jsx)), `Plus Jakarta Sans` + `Manrope` + `Anybody` typography, and zero-scroll desktop layouts on [`/about`](client/src/components/About.jsx) and [`/contact`](client/src/components/Contact.jsx).
 *   **Resilient Backend Architecture & Privacy:**
-    *   **PostgreSQL + Prisma ORM** for users, verification history, OTPs, and audit logs.
+    *   **PostgreSQL + Prisma ORM** for users, sessions, verification history, OTPs, and hash-chained audit logs.
     *   **Circuit Breakers** around external API calls (`who`, `healthfinder`, `pubmed`, `clinicaltrials`, `openfda`, `mistral`, `gemini`, `olamaps`, `osm`, `email`).
     *   **ZDR PHI Scrubber** masking the 18 HIPAA Safe Harbor identifiers before external dispatch, plus HL7 FHIR R4 ABDM DocumentBundle formatting.
-*   **Authentication & Gamification:**
-    *   Email/password, passwordless OTP, and Google OAuth sign-in with JWT Bearer sessions.
-    *   Earn **+15 Points** when saving verified reports to your archive ([`Dashboard`](client/src/components/Dashboard.jsx)).
+*   **Authentication, Sessions & Gamification:**
+    *   Passwordless OTP and Google OAuth sign-in with `HttpOnly` JWT + server-side `Session` tracking (active device list & instant revocation via `/api/auth/sessions`), zero-enumeration `register` / `send-otp` flows, and per-email OTP cooldown.
+    *   Earn **+15 Points** when saving verified reports to your archive ([`Dashboard`](client/src/components/Dashboard.jsx)), with verdict/sort filters, bulk JSON/CSV export & delete, and `/history/:id` permalinks.
+*   **Command Palette & Accessibility:**
+    *   Global `Ctrl/Cmd+K` [`CommandPalette`](client/src/components/CommandPalette.jsx), dismissible 3-step [`OnboardingTour`](client/src/components/OnboardingTour.jsx), text-only `sessionStorage` draft autosave/restore, keyboard-accessible [`Tooltip`](client/src/components/Tooltip.jsx), and `Intl`-based locale-aware date/currency formatting.
 
 ---
 
@@ -87,8 +89,9 @@ Med-Verify Pro is an AI-powered clinical fact-checking and generic medicine disc
 | `POST /api/generic/analyze` | Brand-to-generic analysis + nearby pharmacy lookup |
 | `GET /api/generic/location` | Server-side reverse geocoding (`?lat=&lng=`) returning a compact city/state label |
 | `GET /api/generic/health` | TruMeds service & circuit breaker health |
-| `POST /api/auth/*` | Registration, password login, OTP verification, Google OAuth, and `GET /api/auth/me` |
-| `GET/POST/DELETE /api/history` | Authenticated user report archive and `+15` point attribution |
+| `POST /api/auth/*` | Registration (uniform `202`), password login, OTP (60s cooldown), Google OAuth, logout, `GET /api/auth/me`, and active-device session endpoints (`/sessions`) |
+| `POST /api/verify/async`, `GET /api/jobs/:jobId` | Authenticated, owner-scoped async verification queue (`10 req/15min` per user) |
+| `GET/POST/DELETE /api/history`, `GET /api/history/:id` | Authenticated user report archive, `/history/:id` permalink fetch, and `+15` point attribution |
 
 ---
 
@@ -204,10 +207,10 @@ npx cdk deploy -c env=staging -c account=<ACCOUNT_ID> -c region=us-east-1
 
 *   **ZDR PHI Scrubber:** Redacts the 18 HIPAA Safe Harbor identifiers before sending text to external APIs.
 *   **Network & Secret Isolation:** RDS PostgreSQL sits in private isolated subnets with security-group ingress restricted strictly to the ECS Fargate service; database credentials are injected via ECS Secrets Manager rather than plaintext SSM parameters or task environment variables.
-*   **Security Headers & CSP:** Express (`middleware/securityHeaders.js`) and Nginx (`client/nginx.conf`) set `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`, and Content Security Policy.
-*   **Rate Limiting & Circuit Breakers:** Express rate limiters (`100 req/15min` API, `10 req/15min` auth) and per-service circuit breakers protect against upstream failures.
-*   **Production Error Masking:** ECS tasks run with `NODE_ENV=production` across both `staging` and `prod` to avoid leaking internal error details.
-*   **Hardened Sessions, Tracing & Caching:** Issues `HttpOnly` `SameSite=Lax` session cookies alongside Bearer JWT (`POST /api/auth/logout` clears them), enforces a `2 MB` JSON body cap, propagates `X-Request-Id` with structured JSON request logs, exposes live `p50`/`p95` route latency in `GET /health`, supports `Idempotency-Key` + pagination (`?page=&limit=`) on `/api/history`, caches reverse-geocoded locations via a Redis-compatible TTL/LRU cache (`utils/ttlCache.js`), shuts down gracefully on `SIGTERM`/`SIGINT`, and renders Dashboard skeleton loaders with debounced search.
+*   **Security Headers & CSP:** Express (`middleware/securityHeaders.js`), Nginx (`client/nginx.conf`, tight `connect-src`), and CloudFront (`SpaSecurityHeadersPolicy`) set `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`, HSTS, and Content Security Policy.
+*   **Rate Limiting & Circuit Breakers:** Express rate limiters (`100 req/15min` API, `10 req/15min` auth, configurable `TRUST_PROXY_HOPS`), per-email 60s OTP cooldown, per-user async job quotas (`10/15min`), and per-service circuit breakers protect against abuse and upstream failures.
+*   **Production Error Masking & Database TLS:** ECS tasks run with `NODE_ENV=production`, `TRUST_PROXY_HOPS=2`, and `rds.force_ssl=1` (`sslmode=require`) across both `staging` and `prod`.
+*   **Hardened Sessions, Audit Chain & Caching:** Issues `HttpOnly` `SameSite=Lax` cookies backed by server-side `Session` rows (`jti` revocation + active-devices panel), never persists user profiles/JWTs in `localStorage`, writes SHA-256 hash-chained `AuditLog` entries (`prevHash` → `entryHash`), sweeps expired `Otp` rows hourly, uses Argon2id with timing-equalized login errors and uniform `202` registration, propagates `X-Request-Id` / `traceparent` with live `p50`/`p95` latency in `GET /health`, supports `Idempotency-Key` + pagination on `/api/history`, and uses a TTL/LRU cache with singleflight coalescing & jitter (`utils/ttlCache.js`).
 
 ---
 
@@ -240,20 +243,26 @@ MedTech/
 │   ├── src/
 │   │   ├── components/
 │   │   │   ├── About.jsx         # Zero-scroll About page & creator profile
-│   │   │   ├── ClaimInput.jsx    # Shared pill prompt + attachment input & Stop button
-│   │   │   ├── Contact.jsx       # Zero-scroll Contact channels & form
+│   │   │   ├── ClaimInput.jsx    # Shared pill prompt + attachment input, draft autosave & Stop button
+│   │   │   ├── CommandPalette.jsx # Global Ctrl/Cmd+K quick switcher & recent report search
+│   │   │   ├── Contact.jsx       # Zero-scroll Contact channels, form & draft autosave
 │   │   │   ├── ConversationTurn.jsx # User prompt bubbles, inline thinking wave, docked shell
-│   │   │   ├── Dashboard.jsx     # Saved reports archive & points
+│   │   │   ├── Dashboard.jsx     # Saved reports archive, filters, bulk export/delete & SessionsPanel
 │   │   │   ├── Footer.jsx        # Privacy Policy & Terms links
-│   │   │   ├── GenericFinder.jsx # TruMeds tabbed results & reverse-geocoded location pill
+│   │   │   ├── GenericFinder.jsx # TruMeds tabbed results, ?tab= sync, pharmacy filters & location pill
 │   │   │   ├── GlassPrimitives.jsx # Frosted GlassCard, PillActionButton & hairline icons
 │   │   │   ├── LegalModal.jsx    # Privacy Policy & Terms modal
-│   │   │   ├── LoginModal.jsx    # Email/OTP/Google auth modal
+│   │   │   ├── LoginModal.jsx    # Zero-enumeration OTP/Google auth modal
+│   │   │   ├── OnboardingTour.jsx # Dismissible 3-step first-visit onboarding card
 │   │   │   ├── ResultCard.jsx    # Claims Overview / Takeaways / Sources tabbed card
+│   │   │   ├── SessionsPanel.jsx # Active logged-in devices list & revocation panel
 │   │   │   ├── Sidebar.jsx       # Collapsible left navigation rail
 │   │   │   ├── SidebarIcons.jsx  # Abstract geometric SVG navigation icons
-│   │   │   └── SourceBadge.jsx   # Clean dot-indicator database links
-│   │   ├── utils/api.js          # Base URL & safe JSON fetch parsing
+│   │   │   ├── SourceBadge.jsx   # Clean dot-indicator database links
+│   │   │   └── Tooltip.jsx       # Accessible hover + keyboard-focus frosted tooltip
+│   │   ├── utils/
+│   │   │   ├── api.js            # Base URL & safe JSON fetch parsing
+│   │   │   └── formatters.js     # Intl locale-aware date & currency formatters
 │   │   ├── App.jsx               # Multi-turn routing & atmospheric canvas
 │   │   ├── index.css             # Light/Dark @theme tokens & keyframes
 │   │   └── main.jsx

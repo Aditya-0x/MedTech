@@ -1,11 +1,19 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import SourceBadge from './SourceBadge';
+import Tooltip from './Tooltip';
+import { formatShortDate } from '../utils/formatters';
 import {
   BookmarkIcon,
   CheckCircleIcon,
   ExternalArrowIcon,
   ShieldAlertIcon,
 } from './GlassPrimitives';
+
+const VALID_TABS = ['overview', 'takeaways', 'sources'];
+
+function normalizeTab(tab) {
+  return VALID_TABS.includes(tab) ? tab : 'overview';
+}
 
 function isSafeHttpUrl(url) {
   return typeof url === 'string' && /^https?:\/\//i.test(url.trim());
@@ -39,9 +47,15 @@ export default function ResultCard({
   isSaving = false,
   onSave,
   onSignInRequired,
+  initialTab = 'overview',
+  onTabChange = null,
 }) {
-  const [activeTab, setActiveTab] = useState('overview');
+  const [activeTab, setActiveTab] = useState(() => normalizeTab(initialTab));
   const [copiedAnswer, setCopiedAnswer] = useState(false);
+
+  useEffect(() => {
+    setActiveTab(normalizeTab(initialTab));
+  }, [initialTab]);
 
   if (!result) return null;
 
@@ -97,11 +111,7 @@ export default function ResultCard({
   ].filter(Boolean);
 
   const rawDate = result.savedAt || result.meta?.timestamp;
-  const parsedDate = rawDate ? new Date(rawDate) : null;
-  const dateStr =
-    parsedDate && !Number.isNaN(parsedDate.getTime())
-      ? parsedDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
-      : '';
+  const dateStr = formatShortDate(rawDate);
 
   const geminiSourceEntry = Array.isArray(result.meta?.dataSourcesQueried)
     ? result.meta.dataSourcesQueried.find(
@@ -142,39 +152,63 @@ export default function ResultCard({
 
         {/* Save & Copy subtle icon-pill actions */}
         <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={handleCopySummary}
-            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full font-ui text-[11.5px] font-medium text-on-surface-variant dark:text-white/60 hover:text-on-surface dark:hover:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
-          >
-            <span>{copiedAnswer ? 'Copied' : 'Copy'}</span>
-          </button>
+          <Tooltip content={copiedAnswer ? 'Copied!' : 'Copy headline & summary'} position="top">
+            <button
+              type="button"
+              onClick={handleCopySummary}
+              title="Copy headline & summary"
+              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full font-ui text-[11.5px] font-medium text-on-surface-variant dark:text-white/60 hover:text-on-surface dark:hover:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
+            >
+              <span>{copiedAnswer ? 'Copied' : 'Copy'}</span>
+            </button>
+          </Tooltip>
 
           {isAuthenticated ? (
-            <button
-              type="button"
-              id="save-report-btn"
-              onClick={onSave}
-              disabled={isSaved || isSaving}
-              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full font-ui text-[11.5px] font-medium transition-colors cursor-pointer disabled:cursor-default ${
+            <Tooltip
+              content={
                 isSaved
-                  ? 'text-primary dark:text-primary-fixed bg-primary/10 dark:bg-primary-fixed/10'
-                  : 'text-on-surface-variant dark:text-white/65 hover:text-on-surface dark:hover:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08]'
-              }`}
+                  ? 'Already saved to archive'
+                  : isSaving
+                    ? 'Saving report...'
+                    : 'Save report to archive (+15 pts)'
+              }
+              position="top"
             >
-              {isSaved ? <CheckCircleIcon className="w-3.5 h-3.5" /> : <BookmarkIcon filled={isSaving} className="w-3.5 h-3.5" />}
-              <span>{isSaving ? 'Saving...' : isSaved ? 'Saved' : 'Save'}</span>
-            </button>
+              <button
+                type="button"
+                id="save-report-btn"
+                onClick={onSave}
+                disabled={isSaved || isSaving}
+                title={
+                  isSaved
+                    ? 'Already saved to archive'
+                    : isSaving
+                      ? 'Saving report...'
+                      : 'Save report to archive (+15 pts)'
+                }
+                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full font-ui text-[11.5px] font-medium transition-colors cursor-pointer disabled:cursor-default ${
+                  isSaved
+                    ? 'text-primary dark:text-primary-fixed bg-primary/10 dark:bg-primary-fixed/10'
+                    : 'text-on-surface-variant dark:text-white/65 hover:text-on-surface dark:hover:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08]'
+                }`}
+              >
+                {isSaved ? <CheckCircleIcon className="w-3.5 h-3.5" /> : <BookmarkIcon filled={isSaving} className="w-3.5 h-3.5" />}
+                <span>{isSaving ? 'Saving...' : isSaved ? 'Saved' : 'Save'}</span>
+              </button>
+            </Tooltip>
           ) : (
-            <button
-              type="button"
-              id="save-report-signin-btn"
-              onClick={onSignInRequired}
-              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full font-ui text-[11.5px] font-medium text-on-surface-variant dark:text-white/65 hover:text-on-surface dark:hover:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
-            >
-              <BookmarkIcon className="w-3.5 h-3.5" />
-              <span>Save</span>
-            </button>
+            <Tooltip content="Sign in to save report" position="top">
+              <button
+                type="button"
+                id="save-report-signin-btn"
+                onClick={onSignInRequired}
+                title="Sign in to save report"
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full font-ui text-[11.5px] font-medium text-on-surface-variant dark:text-white/65 hover:text-on-surface dark:hover:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
+              >
+                <BookmarkIcon className="w-3.5 h-3.5" />
+                <span>Save</span>
+              </button>
+            </Tooltip>
           )}
         </div>
       </div>
@@ -197,7 +231,10 @@ export default function ResultCard({
                 type="button"
                 role="tab"
                 aria-selected={active}
-                onClick={() => setActiveTab(tab.id)}
+                onClick={() => {
+                  setActiveTab(tab.id);
+                  onTabChange?.(tab.id);
+                }}
                 className={`px-3.5 py-1.5 rounded-full font-ui text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
                   active
                     ? 'bg-black/[0.07] dark:bg-white/[0.11] text-on-surface dark:text-white'
