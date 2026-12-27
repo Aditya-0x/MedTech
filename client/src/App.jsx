@@ -5,6 +5,7 @@ import ClaimInput from './components/ClaimInput';
 import ResultCard from './components/ResultCard';
 import { DockedPromptShell, InlineThinkingLine, UserPromptBubble } from './components/ConversationTurn';
 import LoginModal from './components/LoginModal';
+import ProfileModal from './components/ProfileModal';
 import CommandPalette from './components/CommandPalette';
 import OnboardingTour, { TOUR_STORAGE_KEY } from './components/OnboardingTour';
 import Dashboard from './components/Dashboard';
@@ -194,6 +195,7 @@ export default function App() {
   const [user, setUser] = useState(null);
   const [authChecking, setAuthChecking] = useState(true);
   const [isLoginModalOpen, setIsLoginModalOpen] = useState(false);
+  const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
   const [isPaletteOpen, setIsPaletteOpen] = useState(false);
   const [paletteReports, setPaletteReports] = useState([]);
   const [isTourOpen, setIsTourOpen] = useState(() => {
@@ -539,6 +541,14 @@ export default function App() {
         />
       )}
 
+      {/* Soft top scroll-fade scrim so scrolled thread bubbles never visually clash with the top-right utility bar */}
+      {hasDockedBar && (
+        <div
+          aria-hidden="true"
+          className="fixed top-0 left-0 right-0 h-20 z-20 pointer-events-none bg-gradient-to-b from-background via-background/85 to-transparent"
+        />
+      )}
+
       <Sidebar
         user={user}
         isAuthenticated={Boolean(user)}
@@ -552,6 +562,7 @@ export default function App() {
         isExpanded={sidebarExpanded}
         onToggleExpand={() => setSidebarExpanded((prev) => !prev)}
         onOpenCommandPalette={() => setIsPaletteOpen(true)}
+        onEditProfile={() => setIsProfileModalOpen(true)}
       />
 
       {/* Main content shell shifted cleanly by desktop sidebar width */}
@@ -626,7 +637,7 @@ export default function App() {
               path="/"
               element={
                 turns.length === 0 ? (
-                  <section className="relative w-full flex-1 flex items-center justify-center px-4 sm:px-8 py-10 overflow-hidden">
+                  <section className={`relative w-full flex-1 flex justify-center px-4 sm:px-8 overflow-hidden ${isTourOpen ? 'items-start pt-10 sm:items-center sm:py-10' : 'items-center py-10'}`}>
                     <div className="relative z-10 w-full max-w-2xl mx-auto flex flex-col items-center text-center animate-fade-in-up md:-mt-8">
                       <h1
                         className="font-headline text-3xl sm:text-4xl md:text-[2.75rem] font-normal tracking-tight mb-2 bg-clip-text text-transparent"
@@ -676,7 +687,7 @@ export default function App() {
                 ) : (
                   <>
                     {/* Gemini-Style Thread Canvas */}
-                    <div className="w-full max-w-3xl mx-auto px-4 sm:px-6 pt-4 sm:pt-6 pb-40 flex flex-col gap-8">
+                    <div className="w-full max-w-3xl mx-auto px-4 sm:px-6 pt-8 md:pt-24 pb-44 flex flex-col gap-12">
                       {turns.map((turn) => (
                         <div key={turn.id} className="w-full flex flex-col gap-6">
                           <UserPromptBubble
@@ -725,7 +736,7 @@ export default function App() {
                         onStop={handleStopVerify}
                         isLoading={isAnyClaimLoading}
                         suggestedClaim={suggestedClaim}
-                        placeholder="Ask another health claim or upload a screenshot..."
+                        placeholder="Ask a follow-up or upload..."
                         ctaLabel="Verify"
                       />
                     </DockedPromptShell>
@@ -785,10 +796,19 @@ export default function App() {
         onSignInClick={() => setIsLoginModalOpen(true)}
         onLogout={handleLogout}
         onSelectReport={handleSelectReport}
+        onEditProfile={() => setIsProfileModalOpen(true)}
+      />
+
+      <ProfileModal
+        isOpen={isProfileModalOpen}
+        user={user}
+        onClose={() => setIsProfileModalOpen(false)}
+        onProfileUpdated={(updatedUser) => setUser(updatedUser)}
       />
 
       <OnboardingTour
         isOpen={isTourOpen && isLandingHero && !isLoginModalOpen && !isPaletteOpen}
+        sidebarExpanded={sidebarExpanded}
         onClose={() => setIsTourOpen(false)}
         onNavigate={(targetPath) => navigate(targetPath)}
       />

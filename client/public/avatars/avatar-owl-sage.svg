@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Sage owl cartoon avatar">
+  <rect width="128" height="128" rx="64" fill="#e2ede0"/>
+  <path d="M24 128c4-34 17-54 40-54s36 20 40 54z" fill="#52735f"/>
+  <ellipse cx="64" cy="108" rx="22" ry="20" fill="#d9e7d6"/>
+  <path d="M36 44l10-18 14 14z" fill="#466352"/>
+  <path d="M92 44L82 26 68 40z" fill="#466352"/>
+  <ellipse cx="64" cy="60" rx="31" ry="28" fill="#52735f"/>
+  <circle cx="50" cy="58" r="14" fill="#f7f9f5"/>
+  <circle cx="78" cy="58" r="14" fill="#f7f9f5"/>
+  <circle cx="50" cy="58" r="11.5" fill="none" stroke="#2c3e33" stroke-width="2.5"/>
+  <circle cx="78" cy="58" r="11.5" fill="none" stroke="#2c3e33" stroke-width="2.5"/>
+  <path d="M61.5 58h5" stroke="#2c3e33" stroke-width="2.5"/>
+  <circle cx="51" cy="58" r="4.8" fill="#1d2420"/>
+  <circle cx="77" cy="58" r="4.8" fill="#1d2420"/>
+  <circle cx="52.5" cy="56" r="1.7" fill="#fff"/>
+  <circle cx="78.5" cy="56" r="1.7" fill="#fff"/>
+  <path d="M64 62l-6.5 9h13z" fill="#e8a547"/>
+</svg>

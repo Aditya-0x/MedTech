@@ -1,10 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import SourceBadge from './SourceBadge';
 import Tooltip from './Tooltip';
-import { formatShortDate } from '../utils/formatters';
 import {
-  BookmarkIcon,
-  CheckCircleIcon,
   ExternalArrowIcon,
   ShieldAlertIcon,
 } from './GlassPrimitives';
@@ -110,9 +107,6 @@ export default function ResultCard({
     fdaAlertsList.length > 0 && 'OpenFDA',
   ].filter(Boolean);
 
-  const rawDate = result.savedAt || result.meta?.timestamp;
-  const dateStr = formatShortDate(rawDate);
-
   const geminiSourceEntry = Array.isArray(result.meta?.dataSourcesQueried)
     ? result.meta.dataSourcesQueried.find(
         (item) => typeof item === 'string' && item.toLowerCase().includes('gemini')
@@ -142,15 +136,9 @@ export default function ResultCard({
           <span className={`font-semibold ${verdictMeta.text}`}>{verdictMeta.label}</span>
           <span aria-hidden="true">·</span>
           <span className="tabular-nums">{confidence}% confidence</span>
-          {dateStr && (
-            <>
-              <span aria-hidden="true">·</span>
-              <span>{dateStr}</span>
-            </>
-          )}
         </div>
 
-        {/* Save & Copy subtle icon-pill actions */}
+        {/* Copy action */}
         <div className="flex items-center gap-1.5">
           <Tooltip content={copiedAnswer ? 'Copied!' : 'Copy headline & summary'} position="top">
             <button
@@ -162,54 +150,6 @@ export default function ResultCard({
               <span>{copiedAnswer ? 'Copied' : 'Copy'}</span>
             </button>
           </Tooltip>
-
-          {isAuthenticated ? (
-            <Tooltip
-              content={
-                isSaved
-                  ? 'Already saved to archive'
-                  : isSaving
-                    ? 'Saving report...'
-                    : 'Save report to archive (+15 pts)'
-              }
-              position="top"
-            >
-              <button
-                type="button"
-                id="save-report-btn"
-                onClick={onSave}
-                disabled={isSaved || isSaving}
-                title={
-                  isSaved
-                    ? 'Already saved to archive'
-                    : isSaving
-                      ? 'Saving report...'
-                      : 'Save report to archive (+15 pts)'
-                }
-                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full font-ui text-[11.5px] font-medium transition-colors cursor-pointer disabled:cursor-default ${
-                  isSaved
-                    ? 'text-primary dark:text-primary-fixed bg-primary/10 dark:bg-primary-fixed/10'
-                    : 'text-on-surface-variant dark:text-white/65 hover:text-on-surface dark:hover:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08]'
-                }`}
-              >
-                {isSaved ? <CheckCircleIcon className="w-3.5 h-3.5" /> : <BookmarkIcon filled={isSaving} className="w-3.5 h-3.5" />}
-                <span>{isSaving ? 'Saving...' : isSaved ? 'Saved' : 'Save'}</span>
-              </button>
-            </Tooltip>
-          ) : (
-            <Tooltip content="Sign in to save report" position="top">
-              <button
-                type="button"
-                id="save-report-signin-btn"
-                onClick={onSignInRequired}
-                title="Sign in to save report"
-                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full font-ui text-[11.5px] font-medium text-on-surface-variant dark:text-white/65 hover:text-on-surface dark:hover:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
-              >
-                <BookmarkIcon className="w-3.5 h-3.5" />
-                <span>Save</span>
-              </button>
-            </Tooltip>
-          )}
         </div>
       </div>
 

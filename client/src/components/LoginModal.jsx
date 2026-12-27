@@ -132,7 +132,7 @@ export default function LoginModal({ isOpen, onClose, onLoginSuccess, theme, onT
             {
               theme: theme === 'dark' ? 'dark' : 'filled_blue',
               size: 'large',
-              width: Math.min(320, window.innerWidth - 64),
+              width: Math.min(320, Math.max(200, window.innerWidth - 96)),
               text: 'signin_with',
               shape: 'pill'
             }
@@ -167,7 +167,7 @@ export default function LoginModal({ isOpen, onClose, onLoginSuccess, theme, onT
 
       setEmail(trimmedEmail);
       setOtp('');
-      setResendTimer(60);
+      setResendTimer(Number(data.expiresInSeconds) > 0 ? Number(data.expiresInSeconds) : 60);
       setStep('otp');
     } catch (err) {
       setError(err.message || 'Verification email failed to send. Check server connection.');
@@ -255,7 +255,8 @@ export default function LoginModal({ isOpen, onClose, onLoginSuccess, theme, onT
       });
       const data = await parseJsonSafe(res);
       if (!res.ok) throw new Error(data.error || 'Failed to resend code');
-      setResendTimer(60);
+      setOtp('');
+      setResendTimer(Number(data.expiresInSeconds) > 0 ? Number(data.expiresInSeconds) : 60);
       setNotice('A new verification code has been dispatched to your inbox!');
     } catch (err) {
       setError(err.message || 'Failed to resend email.');
@@ -273,9 +274,16 @@ export default function LoginModal({ isOpen, onClose, onLoginSuccess, theme, onT
         className="bg-surface-container-lowest w-full max-w-md rounded-[32px] border border-outline/10 overflow-hidden flex flex-col relative"
         onClick={(e) => e.stopPropagation()}
       >
-        <button type="button" className="absolute top-4 right-4 text-on-surface-variant hover:text-on-surface text-xl" onClick={onClose} aria-label="Close modal">✕</button>
+        <button
+          type="button"
+          className="absolute top-3.5 right-3.5 w-9 h-9 rounded-full flex items-center justify-center text-on-surface-variant hover:text-on-surface hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
+          onClick={onClose}
+          aria-label="Close modal"
+        >
+          <span className="material-symbols-outlined text-[20px]">close</span>
+        </button>
 
-        <div className="p-8 pb-4">
+        <div className="p-6 sm:p-8 pb-4">
           <div className="flex items-center gap-3 mb-2">
             <span className="material-symbols-outlined text-primary text-3xl">verified_user</span>
             <h1 id="login-modal-title" className="font-headline text-3xl text-on-surface font-bold">Sign In</h1>
@@ -357,23 +365,44 @@ export default function LoginModal({ isOpen, onClose, onLoginSuccess, theme, onT
 
               {step === 'otp' && (
                 <form onSubmit={handleVerifyOtp} className="flex flex-col gap-4">
-                  <div className="bg-surface-container-low p-4 rounded-lg font-body text-sm text-on-surface mb-2 border border-outline-variant/30">
-                    ✉️ Security OTP code sent to <strong className="text-primary">{email}</strong>. Check your spam folder if not received.
+                  <div className="bg-surface-container-low p-4 rounded-lg font-body text-sm text-on-surface mb-1 border border-outline-variant/30 flex flex-col gap-2">
+                    <span>
+                      Security code sent to <strong className="text-primary">{email}</strong>. Check spam if you don&apos;t see it.
+                    </span>
+                    <span
+                      className={`inline-flex items-center gap-1.5 self-start px-2.5 py-0.5 rounded-full text-xs font-semibold tabular-nums border ${
+                        resendTimer === 0
+                          ? 'bg-error-container text-on-error-container border-error/25'
+                          : resendTimer <= 15
+                            ? 'bg-amber-500/12 text-amber-800 dark:text-amber-300 border-amber-500/30'
+                            : 'bg-primary/10 text-primary dark:text-primary-fixed border-primary/20'
+                      }`}
+                    >
+                      <span className="material-symbols-outlined text-[13px]">timer</span>
+                      {resendTimer > 0 ? `Expires in ${resendTimer}s` : 'Code expired — resend to continue'}
+                    </span>
                   </div>
                   <div className="flex flex-col gap-1.5">
                     <label htmlFor="login-otp-input" className="font-body text-sm font-bold text-on-surface">6-Digit Security Code</label>
                     <input
                       id="login-otp-input"
                       type="text"
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
                       maxLength="6"
                       placeholder="••••••"
-                      className="w-full bg-surface-container-lowest border border-outline-variant rounded-lg px-4 py-3 font-body tracking-[0.5em] text-center text-lg focus:border-primary focus:ring-1 focus:ring-primary outline-none"
+                      className="w-full bg-surface-container-lowest border border-outline-variant rounded-lg px-4 py-3 font-body tracking-[0.5em] text-center text-lg focus:border-primary focus:ring-1 focus:ring-primary outline-none disabled:opacity-50"
                       value={otp}
                       onChange={(e) => setOtp(e.target.value)}
+                      disabled={resendTimer === 0}
                       required
                     />
                   </div>
-                  <button type="submit" className="bg-primary-container text-white py-3 rounded-full font-body font-medium hover:bg-primary-container/90 transition-colors w-full mt-2 flex items-center justify-center gap-2">
+                  <button
+                    type="submit"
+                    disabled={resendTimer === 0}
+                    className="bg-primary-container text-white py-3 rounded-full font-body font-medium hover:bg-primary-container/90 transition-colors w-full mt-2 flex items-center justify-center gap-2 disabled:opacity-45 disabled:cursor-not-allowed"
+                  >
                     Confirm Access Code <span className="material-symbols-outlined text-sm">login</span>
                   </button>
 

@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Amber cat cartoon avatar">
+  <rect width="128" height="128" rx="64" fill="#fcefd6"/>
+  <path d="M26 128c5-25 19-36 38-36s33 11 38 36z" fill="#006b58"/>
+  <path d="M46 95c6 8 30 8 36 0" stroke="#50dcbc" stroke-width="6" fill="none" stroke-linecap="round"/>
+  <path d="M35 48l7-24 20 15z" fill="#e08d45"/>
+  <path d="M93 48l-7-24-20 15z" fill="#e08d45"/>
+  <path d="M40 46l4-13 11 9z" fill="#f7c499"/>
+  <path d="M88 46l-4-13-11 9z" fill="#f7c499"/>
+  <ellipse cx="64" cy="64" rx="31" ry="27" fill="#e99a52"/>
+  <ellipse cx="64" cy="72" rx="18" ry="12" fill="#fff4e3"/>
+  <path d="M58 38c3 5 9 5 12 0" fill="#c9722a"/>
+  <circle cx="51" cy="60" r="3.4" fill="#2d1f16"/>
+  <circle cx="77" cy="60" r="3.4" fill="#2d1f16"/>
+  <circle cx="52.2" cy="58.7" r="1.2" fill="#fff"/>
+  <circle cx="78.2" cy="58.7" r="1.2" fill="#fff"/>
+  <path d="M64 67l-4 4h8z" fill="#cf6c5d"/>
+  <path d="M64 71c-2 4-7 4-9 1M64 71c2 4 7 4 9 1" stroke="#613a23" stroke-width="2.2" fill="none" stroke-linecap="round"/>
+  <path d="M32 67h14M34 73h12M96 67H82M94 73H82" stroke="#a8622b" stroke-width="2" stroke-linecap="round"/>
+</svg>

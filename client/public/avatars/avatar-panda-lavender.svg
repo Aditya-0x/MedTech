@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Lavender panda cartoon avatar">
+  <rect width="128" height="128" rx="64" fill="#ebe3f7"/>
+  <path d="M26 128c5-25 19-36 38-36s33 11 38 36z" fill="#32313a"/>
+  <circle cx="40" cy="36" r="12" fill="#2a2931"/>
+  <circle cx="88" cy="36" r="12" fill="#2a2931"/>
+  <circle cx="40" cy="36" r="5.5" fill="#6c6878"/>
+  <circle cx="88" cy="36" r="5.5" fill="#6c6878"/>
+  <ellipse cx="64" cy="63" rx="31" ry="28" fill="#ffffff"/>
+  <ellipse cx="50" cy="60" rx="9" ry="7.5" transform="rotate(-14 50 60)" fill="#2a2931"/>
+  <ellipse cx="78" cy="60" rx="9" ry="7.5" transform="rotate(14 78 60)" fill="#2a2931"/>
+  <circle cx="51" cy="59" r="3" fill="#ffffff"/>
+  <circle cx="77" cy="59" r="3" fill="#ffffff"/>
+  <circle cx="51.6" cy="59" r="1.4" fill="#1a1820"/>
+  <circle cx="76.4" cy="59" r="1.4" fill="#1a1820"/>
+  <ellipse cx="64" cy="69" rx="5" ry="3.5" fill="#2a2931"/>
+  <circle cx="42" cy="70" r="4" fill="#e9a9c8" opacity="0.5"/>
+  <circle cx="86" cy="70" r="4" fill="#e9a9c8" opacity="0.5"/>
+  <path d="M58 75c3 4 9 4 12 0" stroke="#2a2931" stroke-width="2.4" fill="none" stroke-linecap="round"/>
+</svg>

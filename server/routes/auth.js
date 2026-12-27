@@ -90,12 +90,60 @@ const REGISTER_ACCEPTED_MESSAGE = 'Registration request accepted. If this email 
 
 const generateToken = (user, jti = crypto.randomUUID()) => {
   const role = resolveUserRole(user.email);
+  // Keep JWT compact (cookies cap at ~4KB); picture & points are loaded fresh in authenticateToken
   return jwt.sign(
-    { id: user.id, email: user.email, name: user.name, picture: user.picture, points: user.points, role, jti },
+    { id: user.id, email: user.email, name: user.name, role, jti },
     JWT_SECRET,
     { algorithm: 'HS256', expiresIn: '7d' }
   );
 };
+
+const ALLOWED_CARTOON_AVATARS = new Set([
+  '/avatars/avatar-doc-mint.svg',
+  '/avatars/avatar-nurse-coral.svg',
+  '/avatars/avatar-scientist-teal.svg',
+  '/avatars/avatar-owl-sage.svg',
+  '/avatars/avatar-cat-amber.svg',
+  '/avatars/avatar-fox-rose.svg',
+  '/avatars/avatar-bot-slate.svg',
+  '/avatars/avatar-panda-lavender.svg',
+]);
+
+const MAX_AVATAR_DATA_URI_LEN = 150_000;
+const SAFE_DATA_IMAGE_REGEX = /^data:image\/(webp|jpeg|png);base64,[A-Za-z0-9+/]+={0,2}$/;
+
+function validateProfilePicture(picture) {
+  if (picture === null || picture === '') {
+    return { valid: true, value: null, avatarType: 'none' };
+  }
+  if (typeof picture !== 'string') {
+    return { valid: false };
+  }
+  const trimmed = picture.trim();
+  if (!trimmed) {
+    return { valid: true, value: null, avatarType: 'none' };
+  }
+  if (ALLOWED_CARTOON_AVATARS.has(trimmed)) {
+    return { valid: true, value: trimmed, avatarType: 'cartoon' };
+  }
+  if (trimmed.length <= MAX_AVATAR_DATA_URI_LEN && SAFE_DATA_IMAGE_REGEX.test(trimmed)) {
+    return { valid: true, value: trimmed, avatarType: 'upload' };
+  }
+  if (trimmed.length <= 512) {
+    try {
+      const parsed = new URL(trimmed);
+      if (
+        parsed.protocol === 'https:' &&
+        (parsed.hostname === 'lh3.googleusercontent.com' || parsed.hostname === 'images.unsplash.com')
+      ) {
+        return { valid: true, value: trimmed, avatarType: 'external' };
+      }
+    } catch {
+      return { valid: false };
+    }
+  }
+  return { valid: false };
+}
 
 async function createSessionForUser(user, req) {
   const jti = crypto.randomUUID();
@@ -504,10 +552,11 @@ router.post('/auth/send-otp', async (req, res) => {
       }
     }
 
-    // Generate cryptographically secure 6-digit OTP and store only keyed HMAC hash
+    // Generate cryptographically secure 6-digit OTP (60s TTL) and store only keyed HMAC hash
+    const OTP_TTL_SECONDS = 60;
     const otpCode = crypto.randomInt(100000, 1000000).toString();
     const otpHash = hashOtp(emailKey, otpCode);
-    const expiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
+    const expiresAt = new Date(Date.now() + OTP_TTL_SECONDS * 1000);
 
     await prisma.otp.upsert({
       where: { email: emailKey },
@@ -528,7 +577,7 @@ router.post('/auth/send-otp', async (req, res) => {
     // Send email with OTP
     let emailSent = false;
     try {
-      emailSent = await withCircuitBreaker('email', () => sendOtpEmail(emailKey, otpCode));
+      emailSent = await withCircuitBreaker('email', () => sendOtpEmail(emailKey, otpCode, OTP_TTL_SECONDS));
     } catch (emailErr) {
       console.error('❌ Send OTP email failure:', emailErr.message);
       return res.status(503).json({
@@ -556,6 +605,7 @@ router.post('/auth/send-otp', async (req, res) => {
 
     res.json({
       success: true,
+      expiresInSeconds: OTP_TTL_SECONDS,
       message: 'Verification code sent!'
     });
   } catch (err) {
@@ -1126,6 +1176,99 @@ router.post('/auth/logout', async (req, res) => {
 
   clearSessionCookie(res);
   res.json({ success: true, message: 'Signed out' });
+});
+
+/**
+ * PATCH /api/auth/profile
+ * Body: { name?: string, picture?: string | null }
+ * Updates the authenticated user's display name and profile photo / cartoon avatar
+ */
+router.patch('/auth/profile', authenticateToken, async (req, res) => {
+  try {
+    const body = req.body || {};
+    const updateData = {};
+    let avatarType = null;
+
+    if (Object.prototype.hasOwnProperty.call(body, 'name')) {
+      if (typeof body.name !== 'string') {
+        return res.status(400).json({
+          success: false,
+          error: 'Display name must be a valid text string.',
+          code: 'INVALID_NAME'
+        });
+      }
+      const trimmedName = body.name.trim();
+      if (!trimmedName || trimmedName.length > 100) {
+        return res.status(400).json({
+          success: false,
+          error: 'Display name must be between 1 and 100 characters.',
+          code: 'INVALID_NAME'
+        });
+      }
+      updateData.name = trimmedName;
+    }
+
+    if (Object.prototype.hasOwnProperty.call(body, 'picture')) {
+      const check = validateProfilePicture(body.picture);
+      if (!check.valid) {
+        return res.status(400).json({
+          success: false,
+          error: 'Profile photo must be a valid cartoon avatar or PNG/JPG/WEBP image under 150 KB.',
+          code: 'INVALID_PICTURE'
+        });
+      }
+      updateData.picture = check.value;
+      avatarType = check.avatarType;
+    }
+
+    if (Object.keys(updateData).length === 0) {
+      return res.status(400).json({
+        success: false,
+        error: 'Provide a name or profile photo to update.',
+        code: 'NO_FIELDS_TO_UPDATE'
+      });
+    }
+
+    const dbOnline = await ensureDbConnected();
+    if (!dbOnline) {
+      return res.status(503).json({
+        success: false,
+        error: 'Database service is currently unavailable.',
+        code: 'DB_UNAVAILABLE'
+      });
+    }
+
+    const updated = await prisma.user.update({
+      where: { id: req.user.id },
+      data: updateData,
+      select: { id: true, name: true, email: true, points: true, picture: true, createdAt: true }
+    });
+
+    writeAuditLog({
+      userId: req.user.id,
+      action: 'profile.update',
+      resource: 'user',
+      resourceId: req.user.id,
+      metadata: {
+        updatedFields: Object.keys(updateData),
+        ...(avatarType && { avatarType }),
+        ...(updateData.name && { nameLength: updateData.name.length }),
+      },
+      req
+    }).catch(() => {});
+
+    return res.json({
+      success: true,
+      user: { ...updated, role: resolveUserRole(updated.email) }
+    });
+  } catch (err) {
+    console.error('❌ Update profile error:', err.message);
+    return res.status(500).json({
+      success: false,
+      error: 'Server error while updating profile',
+      code: 'PROFILE_UPDATE_FAILED'
+    });
+  }
 });
 
 /**

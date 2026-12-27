@@ -11,7 +11,7 @@ export default function ClaimInput({
   isLoading = false,
   docked = false,
   suggestedClaim = '',
-  placeholder = 'Ask MedVerify a clinical claim or paste a link...',
+  placeholder = 'Ask a clinical claim...',
   attachedPlaceholder = 'Add optional context about this screenshot...',
   ctaLabel = 'Verify',
   uploadTitle = 'Add screenshot (PNG, JPG, WEBP, GIF)',

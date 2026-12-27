@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Rose fox cartoon avatar">
+  <rect width="128" height="128" rx="64" fill="#f7e1e7"/>
+  <path d="M26 128c5-25 19-36 38-36s33 11 38 36z" fill="#2f3f4a"/>
+  <path d="M34 50l5-26 24 18z" fill="#c85a44"/>
+  <path d="M94 50l-5-26-24 18z" fill="#c85a44"/>
+  <path d="M40 48l3-15 13 10z" fill="#fff4ee"/>
+  <path d="M88 48l-3-15-13 10z" fill="#fff4ee"/>
+  <path d="M32 62c0-20 14-31 32-31s32 11 32 31c0 17-16 29-32 31-16-2-32-14-32-31z" fill="#d96b52"/>
+  <path d="M32 62c12 1 20 8 32 23 12-15 20-22 32-23 0 17-16 29-32 31-16-2-32-14-32-31z" fill="#fff6f0"/>
+  <circle cx="51" cy="59" r="3.4" fill="#241b19"/>
+  <circle cx="77" cy="59" r="3.4" fill="#241b19"/>
+  <circle cx="52.2" cy="57.7" r="1.2" fill="#fff"/>
+  <circle cx="78.2" cy="57.7" r="1.2" fill="#fff"/>
+  <ellipse cx="64" cy="77" rx="5" ry="3.5" fill="#241b19"/>
+  <path d="M58 84c3 3 9 3 12 0" stroke="#784237" stroke-width="2" fill="none" stroke-linecap="round"/>
+</svg>

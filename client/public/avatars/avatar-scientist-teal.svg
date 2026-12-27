@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Teal scientist cartoon avatar">
+  <rect width="128" height="128" rx="64" fill="#d7eef2"/>
+  <path d="M26 128c4-25 20-36 38-36s34 11 38 36z" fill="#0d6e7a"/>
+  <path d="M46 94l18 20 18-20z" fill="#eef9fb"/>
+  <rect x="55" y="76" width="18" height="19" rx="9" fill="#c6865c"/>
+  <circle cx="64" cy="57" r="26" fill="#d4956a"/>
+  <path d="M36 53c0-20 11-31 28-31s28 11 28 31c-6-13-16-18-28-18s-22 5-28 18z" fill="#1e282a"/>
+  <circle cx="38" cy="59" r="5" fill="#c6865c"/>
+  <circle cx="90" cy="59" r="5" fill="#c6865c"/>
+  <circle cx="52" cy="56" r="10.5" fill="#e6f9fc" stroke="#0b4e57" stroke-width="3"/>
+  <circle cx="76" cy="56" r="10.5" fill="#e6f9fc" stroke="#0b4e57" stroke-width="3"/>
+  <path d="M62.5 56h3" stroke="#0b4e57" stroke-width="3"/>
+  <circle cx="52" cy="56" r="3" fill="#1a2426"/>
+  <circle cx="76" cy="56" r="3" fill="#1a2426"/>
+  <circle cx="50" cy="53.5" r="1.8" fill="#ffffff" opacity="0.9"/>
+  <circle cx="74" cy="53.5" r="1.8" fill="#ffffff" opacity="0.9"/>
+  <path d="M56 71c4.5 4.5 11.5 4.5 16 0" stroke="#5f3322" stroke-width="2.8" fill="none" stroke-linecap="round"/>
+</svg>

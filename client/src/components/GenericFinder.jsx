@@ -591,7 +591,7 @@ export default function GenericFinder({ theme, sidebarExpanded = false, resetSig
               isLoading={isAnyLoading}
               suggestedClaim={suggestedBrand}
               draftKey="trumeds"
-              placeholder="Enter a brand medicine name or upload a strip..."
+              placeholder="Medicine name..."
               attachedPlaceholder="Add optional medicine name or context..."
               ctaLabel="Search"
               uploadTitle="Upload prescription or medicine photo (PNG, JPG, WEBP, GIF)"
@@ -645,7 +645,7 @@ export default function GenericFinder({ theme, sidebarExpanded = false, resetSig
   // Gemini-Style Thread Canvas + Bottom Docked Pill
   return (
     <>
-      <div className="w-full max-w-3xl mx-auto px-4 sm:px-6 pt-4 sm:pt-6 pb-40 flex flex-col gap-8">
+      <div className="w-full max-w-3xl mx-auto px-4 sm:px-6 pt-8 md:pt-24 pb-44 flex flex-col gap-12">
         {turns.map((turn) => (
           <div key={turn.id} className="w-full flex flex-col gap-6">
             <UserPromptBubble

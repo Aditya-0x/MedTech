@@ -613,9 +613,18 @@ test.describe('Full App & Auth/History Route Smoke Checks', () => {
           }
           return null;
         },
-        update: async ({ data }) => {
+        update: async ({ where, data }) => {
           if (data?.points?.increment) userPoints += data.points.increment;
-          return { points: userPoints };
+          return {
+            id: where?.id || 'user-1',
+            name: data?.name ?? 'Dr. Test',
+            email: 'clinician@medverify.test',
+            points: userPoints,
+            picture: Object.prototype.hasOwnProperty.call(data || {}, 'picture')
+              ? data.picture
+              : 'https://images.unsplash.com/photo-1612349317150-e413f6a5b16d?w=120',
+            createdAt: new Date().toISOString(),
+          };
         },
         create: async ({ data }) => ({
           id: `user-new-${Date.now()}`,
@@ -1027,7 +1036,8 @@ test.describe('Full App & Auth/History Route Smoke Checks', () => {
     assert.equal(loginData.code, 'INVALID_CREDENTIALS');
     assert.equal(loginData.error, 'Invalid email or password');
 
-    // 4. POST /api/auth/send-otp enforces 60s per-email resend cooldown and omits isNewUser
+    // 4. POST /api/auth/send-otp enforces 60s TTL, 60s per-email resend cooldown, and omits isNewUser
+    const beforeOtpMs = Date.now();
     const firstOtpRes = await fetch(`${baseUrl}/api/auth/send-otp`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1036,6 +1046,11 @@ test.describe('Full App & Auth/History Route Smoke Checks', () => {
     assert.equal(firstOtpRes.status, 200);
     const firstOtpData = await firstOtpRes.json();
     assert.equal('isNewUser' in firstOtpData, false, 'send-otp must not leak isNewUser');
+    assert.equal(firstOtpData.expiresInSeconds, 60);
+    const { prisma: otpPrisma } = require('../prisma/client');
+    const savedOtp = await otpPrisma.otp.findUnique({ where: { email: 'cooldown-test@medverify.test' } });
+    const ttlDeltaMs = new Date(savedOtp.expiresAt).getTime() - beforeOtpMs;
+    assert.ok(ttlDeltaMs >= 55_000 && ttlDeltaMs <= 65_000, `Expected ~60s OTP TTL, got ${ttlDeltaMs}ms`);
     const secondOtpRes = await fetch(`${baseUrl}/api/auth/send-otp`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1147,5 +1162,67 @@ test.describe('Full App & Auth/History Route Smoke Checks', () => {
     const tampered = rows.map((r, i) => (i === 0 ? { ...r, action: 'tampered' } : r));
     assert.equal(verifyAuditChain(tampered).valid, false);
     assert.equal(verifyAuditChain(tampered).brokenIndex, 0);
+  });
+
+  test('PATCH /api/auth/profile updates name/cartoon avatar/WebP data URI and rejects unsafe picture inputs', async () => {
+    const jwt = require('jsonwebtoken');
+    const authHeaders = {
+      Authorization: `Bearer ${jwt.sign({ id: 'user-1', email: 'clinician@medverify.test', name: 'Dr. Test' }, process.env.JWT_SECRET, { algorithm: 'HS256', expiresIn: '1h' })}`,
+      'Content-Type': 'application/json',
+    };
+
+    // Unauthenticated rejected
+    const unauth = await fetch(`${baseUrl}/api/auth/profile`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Hacker' }),
+    });
+    assert.equal(unauth.status, 401);
+
+    // Valid cartoon avatar + name
+    const okCartoon = await fetch(`${baseUrl}/api/auth/profile`, {
+      method: 'PATCH',
+      headers: authHeaders,
+      body: JSON.stringify({ name: 'Dr. Aditya', picture: '/avatars/avatar-doc-mint.svg' }),
+    });
+    assert.equal(okCartoon.status, 200);
+    const cartoonData = await okCartoon.json();
+    assert.equal(cartoonData.user.name, 'Dr. Aditya');
+    assert.equal(cartoonData.user.picture, '/avatars/avatar-doc-mint.svg');
+
+    // Valid small WebP base64 data URI
+    const sampleWebp = 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=';
+    const okUpload = await fetch(`${baseUrl}/api/auth/profile`, {
+      method: 'PATCH',
+      headers: authHeaders,
+      body: JSON.stringify({ picture: sampleWebp }),
+    });
+    assert.equal(okUpload.status, 200);
+    assert.equal((await okUpload.json()).user.picture, sampleWebp);
+
+    // Reject SVG data URI (XSS vector) and arbitrary external URL
+    const badSvg = await fetch(`${baseUrl}/api/auth/profile`, {
+      method: 'PATCH',
+      headers: authHeaders,
+      body: JSON.stringify({ picture: 'data:image/svg+xml;base64,PHN2Zz4=' }),
+    });
+    assert.equal(badSvg.status, 400);
+    assert.equal((await badSvg.json()).code, 'INVALID_PICTURE');
+
+    const badUrl = await fetch(`${baseUrl}/api/auth/profile`, {
+      method: 'PATCH',
+      headers: authHeaders,
+      body: JSON.stringify({ picture: 'https://evil.example/tracker.png' }),
+    });
+    assert.equal(badUrl.status, 400);
+    assert.equal((await badUrl.json()).code, 'INVALID_PICTURE');
+
+    const badName = await fetch(`${baseUrl}/api/auth/profile`, {
+      method: 'PATCH',
+      headers: authHeaders,
+      body: JSON.stringify({ name: '   ' }),
+    });
+    assert.equal(badName.status, 400);
+    assert.equal((await badName.json()).code, 'INVALID_NAME');
   });
 });

@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Mint doctor cartoon avatar">
+  <rect width="128" height="128" rx="64" fill="#d9f5ec"/>
+  <path d="M26 128c4-24 20-36 38-36s34 12 38 36z" fill="#ffffff"/>
+  <path d="M48 94l16 20 16-20" fill="#006b58"/>
+  <path d="M56 94l8 12 8-12z" fill="#e8fff8"/>
+  <path d="M44 96c0 14 8 20 14 22" stroke="#1f3b35" stroke-width="3.5" fill="none" stroke-linecap="round"/>
+  <path d="M84 96c0 14-8 20-14 22" stroke="#1f3b35" stroke-width="3.5" fill="none" stroke-linecap="round"/>
+  <circle cx="70" cy="118" r="5" fill="#50dcbc" stroke="#1f3b35" stroke-width="2.5"/>
+  <rect x="54" y="76" width="20" height="20" rx="10" fill="#f2c6a0"/>
+  <circle cx="64" cy="56" r="27" fill="#f6d2b3"/>
+  <path d="M36 53c0-19 12-30 28-30 16 0 28 11 28 30-5-11-12-16-20-14-9 2-20 4-36 14z" fill="#233130"/>
+  <circle cx="37" cy="58" r="5.5" fill="#f2c6a0"/>
+  <circle cx="91" cy="58" r="5.5" fill="#f2c6a0"/>
+  <rect x="44" y="50" width="16" height="12" rx="6" fill="none" stroke="#1f3b35" stroke-width="2.8"/>
+  <rect x="68" y="50" width="16" height="12" rx="6" fill="none" stroke="#1f3b35" stroke-width="2.8"/>
+  <path d="M60 56h8" stroke="#1f3b35" stroke-width="2.8"/>
+  <circle cx="52" cy="56" r="2.7" fill="#1d1b1a"/>
+  <circle cx="76" cy="56" r="2.7" fill="#1d1b1a"/>
+  <circle cx="46" cy="66" r="4" fill="#f49d9d" opacity="0.5"/>
+  <circle cx="82" cy="66" r="4" fill="#f49d9d" opacity="0.5"/>
+  <path d="M56 71c4 5 12 5 16 0" stroke="#7d4a3a" stroke-width="2.8" fill="none" stroke-linecap="round"/>
+</svg>

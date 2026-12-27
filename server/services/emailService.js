@@ -82,7 +82,7 @@ const sendWelcomeEmail = async (userEmail, userName) => {
   }
 };
 
-const sendOtpEmail = async (userEmail, otpCode) => {
+const sendOtpEmail = async (userEmail, otpCode, expiresSeconds = 60) => {
   const transporter = getTransporter();
   if (!transporter) {
     console.warn('⚠️ SMTP credentials not configured. Cannot dispatch OTP email.');
@@ -90,26 +90,101 @@ const sendOtpEmail = async (userEmail, otpCode) => {
   }
 
   const safeOtp = escapeHtml(sanitizeHeader(otpCode));
+  const ttlSeconds = Number.isFinite(Number(expiresSeconds)) && Number(expiresSeconds) > 0
+    ? Math.round(Number(expiresSeconds))
+    : 60;
+  const ttlLabel = ttlSeconds === 1 ? '1 second' : `${ttlSeconds} seconds`;
+  const textBody = [
+    'Med-Verify Pro — Verification Code',
+    '',
+    'Use this one-time code to finish signing in to your Med-Verify Pro account:',
+    '',
+    `    ${sanitizeHeader(otpCode)}`,
+    '',
+    `This code expires in ${ttlLabel} and can only be used once.`,
+    'If you did not request this code, you can safely ignore this email.',
+    '',
+    '— Med-Verify Pro Security',
+  ].join('\n');
+
   const mailOptions = {
-    from: `"Med-Verify Pro Secure" <${process.env.SMTP_USER}>`,
+    from: `"Med-Verify Pro" <${process.env.SMTP_USER}>`,
     to: sanitizeHeader(userEmail),
     subject: 'Your Med-Verify Pro Verification Code',
-    html: `
-      <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; color: #333; line-height: 1.6; border: 1px solid #e0e0e0; border-radius: 8px; padding: 24px; background-color: #fcfcfc;">
-        <h2 style="color: #00bfa6; margin-top: 0;">Med-Verify Pro Verification Code</h2>
-        <p>Hello,</p>
-        <p>You requested a secure login/registration on Med-Verify Pro. Please enter the following One-Time Password (OTP) to complete your access:</p>
-        <div style="background-color: #f0fdfa; border: 1px dashed #00e5cc; border-radius: 6px; padding: 16px; text-align: center; margin: 24px 0;">
-          <span style="font-size: 32px; font-weight: 800; letter-spacing: 6px; color: #004d40; font-family: monospace;">${safeOtp}</span>
-        </div>
-        <p style="font-size: 0.9em; color: #666;">This code is valid for 10 minutes and can only be used once. If you did not initiate this request, you can safely ignore this email.</p>
-        <br/>
-        <p style="border-top: 1px solid #e0e0e0; padding-top: 15px; font-size: 0.85em; color: #888;">
-          Securely dispatched under ABDM &amp; NBEC 2026 guidelines.<br/>
-          <strong>The Med-Verify Pro Security Team</strong>
-        </p>
-      </div>
-    `,
+    text: textBody,
+    html: `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Med-Verify Pro Verification Code</title>
+</head>
+<body style="margin:0;padding:0;background-color:#f6f4f1;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#1d1b1a;-webkit-font-smoothing:antialiased;">
+  <div style="display:none;max-height:0;overflow:hidden;opacity:0;mso-hide:all;">
+    Your single-use Med-Verify Pro code expires in ${escapeHtml(ttlLabel)}.
+  </div>
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color:#f6f4f1;padding:40px 16px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width:520px;background-color:#ffffff;border:1px solid #e5e1dc;border-radius:16px;overflow:hidden;">
+          <tr>
+            <td style="height:4px;background-color:#006b58;font-size:0;line-height:0;">&nbsp;</td>
+          </tr>
+          <tr>
+            <td style="padding:32px 36px 0 36px;">
+              <table role="presentation" cellspacing="0" cellpadding="0" border="0">
+                <tr>
+                  <td style="width:32px;height:32px;background-color:#e9f7f3;border:1px solid #c5e8de;border-radius:8px;text-align:center;vertical-align:middle;font-size:16px;font-weight:700;color:#006b58;">&#10003;</td>
+                  <td style="padding-left:10px;vertical-align:middle;">
+                    <span style="font-size:17px;font-weight:700;letter-spacing:-0.02em;color:#1d1b1a;">Med<span style="color:#006b58;">Verify</span></span>
+                    <span style="font-size:12px;font-weight:500;color:#6c7a75;padding-left:6px;">Pro</span>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:28px 36px 32px 36px;">
+              <h1 style="margin:0 0 10px 0;font-size:22px;font-weight:600;letter-spacing:-0.02em;color:#1d1b1a;line-height:1.3;">
+                Verify your sign-in
+              </h1>
+              <p style="margin:0 0 24px 0;font-size:14.5px;line-height:1.6;color:#4a5551;">
+                Enter this one-time verification code to continue to your Med-Verify Pro account.
+              </p>
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
+                <tr>
+                  <td align="center" style="background-color:#f2fbf8;border:1px solid #b8e1d5;border-radius:12px;padding:22px 16px;">
+                    <span style="font-family:'SFMono-Regular',Consolas,'Liberation Mono',Menlo,Courier,monospace;font-size:34px;font-weight:700;letter-spacing:10px;padding-left:10px;color:#004d40;line-height:1.1;">${safeOtp}</span>
+                  </td>
+                </tr>
+              </table>
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin-top:16px;">
+                <tr>
+                  <td align="center">
+                    <span style="display:inline-block;background-color:#fff8ec;border:1px solid #f0dfb8;border-radius:999px;padding:5px 14px;font-size:12px;font-weight:600;color:#8a5a00;">
+                      Expires in ${escapeHtml(ttlLabel)} &middot; Single-use code
+                    </span>
+                  </td>
+                </tr>
+              </table>
+              <p style="margin:24px 0 0 0;font-size:13px;line-height:1.6;color:#6c7a75;">
+                If you didn&rsquo;t request this code, you can safely ignore this email. No changes have been made to your account.
+              </p>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:18px 36px 24px 36px;background-color:#faf8f6;border-top:1px solid #ece8e3;">
+              <p style="margin:0;font-size:11.5px;line-height:1.5;color:#7d8581;">
+                Automated security message from Med-Verify Pro. Never share this code with anyone, including support staff.
+              </p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`,
   };
 
   try {

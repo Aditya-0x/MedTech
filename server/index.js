@@ -84,10 +84,10 @@ app.use(cors((req, callback) => {
 
 app.use(express.json({ limit: '2mb' }));
 
-// Rate limiting
+// Rate limiting (relaxed in local development so Vite HMR + React StrictMode don't trip it)
 const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 100,
+  max: process.env.NODE_ENV === 'production' ? 100 : 1000,
   message: {
     success: false,
     error: 'Too many requests, please try again later.',
@@ -97,11 +97,18 @@ const apiLimiter = rateLimit({
   legacyHeaders: false
 });
 
-// Stricter rate limit for auth mutation endpoints (skip read-only session check GET /api/auth/me)
+// Stricter rate limit for credential/auth mutation endpoints (skip read-only session checks & authenticated profile/session management)
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 10,
-  skip: (req) => req.method === 'GET' && (req.path === '/me' || req.originalUrl.split('?')[0] === '/api/auth/me'),
+  skip: (req) => {
+    const cleanPath = req.path || '';
+    if (req.method === 'GET' && (cleanPath === '/me' || cleanPath === '/sessions')) return true;
+    if (req.method === 'PATCH' && cleanPath === '/profile') return true;
+    if (req.method === 'DELETE' && cleanPath.startsWith('/sessions/')) return true;
+    if (req.method === 'POST' && cleanPath === '/sessions/revoke-others') return true;
+    return false;
+  },
   message: {
     success: false,
     error: 'Too many authentication attempts, please try again later.',

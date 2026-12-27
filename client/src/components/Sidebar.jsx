@@ -36,6 +36,7 @@ export default function Sidebar({
   isExpanded,
   onToggleExpand,
   onOpenCommandPalette,
+  onEditProfile,
 }) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [recentReports, setRecentReports] = useState([]);
@@ -317,34 +318,51 @@ export default function Sidebar({
               expanded ? 'px-3 py-2.5 justify-between gap-2.5' : 'p-1.5 justify-center mx-auto'
             }`}
           >
-            <div className="flex items-center gap-2.5 min-w-0">
-              {user.picture ? (
-                <img
-                  src={user.picture}
-                  alt={user.name}
-                  width="28"
-                  height="28"
-                  loading="lazy"
-                  decoding="async"
-                  className="w-7 h-7 rounded-full object-cover border border-black/10 dark:border-white/15 shrink-0"
-                  referrerPolicy="no-referrer"
-                />
-              ) : (
-                <div className="w-7 h-7 rounded-full bg-primary/15 text-primary dark:text-primary-fixed flex items-center justify-center font-ui text-xs font-semibold shrink-0">
-                  {(user.name?.[0] || 'U').toUpperCase()}
-                </div>
-              )}
-              {expanded && (
-                <div className="min-w-0 leading-tight">
-                  <div className="font-ui text-[12.5px] font-semibold tracking-[-0.01em] text-on-surface dark:text-white truncate">
-                    {user.name}
+            <Tooltip
+              content="Edit profile"
+              position={expanded ? 'top' : 'right'}
+              className={expanded ? 'flex-1 min-w-0' : ''}
+            >
+              <button
+                type="button"
+                id="edit-profile-trigger"
+                onClick={() => {
+                  setMobileOpen(false);
+                  onEditProfile?.();
+                }}
+                aria-label="Edit profile"
+                className={`group flex items-center gap-2.5 min-w-0 text-left rounded-xl transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
+                  expanded ? 'w-full hover:opacity-85' : 'hover:scale-105 transition-transform'
+                }`}
+              >
+                {user.picture ? (
+                  <img
+                    src={user.picture}
+                    alt={user.name}
+                    width="28"
+                    height="28"
+                    loading="lazy"
+                    decoding="async"
+                    className="w-7 h-7 rounded-full object-cover border border-black/10 dark:border-white/15 shrink-0"
+                    referrerPolicy="no-referrer"
+                  />
+                ) : (
+                  <div className="w-7 h-7 rounded-full bg-primary/15 text-primary dark:text-primary-fixed flex items-center justify-center font-ui text-xs font-semibold shrink-0">
+                    {(user.name?.[0] || 'U').toUpperCase()}
                   </div>
-                  <div className="font-ui text-[11px] font-medium text-primary dark:text-primary-fixed">
-                    {user.points !== undefined ? `${user.points} pts` : 'Verified'}
+                )}
+                {expanded && (
+                  <div className="min-w-0 leading-tight flex-1">
+                    <div className="font-ui text-[12.5px] font-semibold tracking-[-0.01em] text-on-surface dark:text-white truncate">
+                      {user.name}
+                    </div>
+                    <div className="font-ui text-[11px] font-medium text-primary dark:text-primary-fixed">
+                      {user.points !== undefined ? `${user.points} pts` : 'Verified'}
+                    </div>
                   </div>
-                </div>
-              )}
-            </div>
+                )}
+              </button>
+            </Tooltip>
             {expanded && (
               <Tooltip content="Log Out" position="top">
                 <button
@@ -475,9 +493,22 @@ export default function Sidebar({
       </div>
 
       {/* Top-Right Minimal Floating Utility Corner */}
-      <div className="fixed top-4 right-4 sm:right-6 z-30 flex items-center gap-2.5">
+      <div className="fixed top-4 right-4 sm:right-6 z-30 flex items-center gap-2 sm:gap-2.5">
         {onOpenCommandPalette && (
-          <div className="hidden sm:inline-flex">
+          <>
+            <button
+              type="button"
+              id="command-palette-trigger-mobile"
+              onClick={onOpenCommandPalette}
+              aria-label="Open command palette"
+              className="sm:hidden w-10 h-10 rounded-full bg-white/80 dark:bg-white/[0.06] backdrop-blur-xl border border-black/[0.08] dark:border-white/[0.1] text-on-surface-variant dark:text-white/70 hover:text-primary dark:hover:text-primary-fixed flex items-center justify-center transition-colors shadow-xs cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+            >
+              <svg viewBox="0 0 24 24" fill="none" className="w-[18px] h-[18px]" aria-hidden="true">
+                <circle cx="11" cy="11" r="6.5" stroke="currentColor" strokeWidth="1.75" />
+                <path d="M16 16L20 20" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" />
+              </svg>
+            </button>
+            <div className="hidden sm:inline-flex">
             <Tooltip content="Command palette (Ctrl/Cmd + K)" position="bottom">
               <button
                 type="button"
@@ -493,6 +524,7 @@ export default function Sidebar({
               </button>
             </Tooltip>
           </div>
+          </>
         )}
 
         <Tooltip content={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'} position="bottom-end">

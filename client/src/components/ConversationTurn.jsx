@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import LegalModal from './LegalModal';
 import { ClaimsIcon } from './SidebarIcons';
 
@@ -60,7 +61,7 @@ export function UserPromptBubble({ text, imagePreview, fallbackLabel = 'Uploaded
 
   return (
     <div className="w-full flex flex-col items-end gap-1.5 group">
-      <div className="max-w-[85%] sm:max-w-[75%] rounded-3xl px-5 py-3 bg-black/[0.045] dark:bg-white/[0.07] border border-black/[0.06] dark:border-white/[0.08] text-on-surface dark:text-white/95 font-ui text-sm sm:text-[15px] leading-relaxed">
+      <div className="max-w-[85%] sm:max-w-[75%] rounded-2xl px-4 py-2.5 bg-black/[0.04] dark:bg-white/[0.05] text-on-surface dark:text-white/90 font-ui text-sm sm:text-[14.5px] leading-relaxed whitespace-pre-wrap">
         {imagePreview && (
           <img
             src={imagePreview}
@@ -154,10 +155,10 @@ export function InlineThinkingLine({ mode = 'claim', hasImage = false }) {
 export function DockedPromptShell({ sidebarExpanded = false, disclaimer, children }) {
   const [legalDoc, setLegalDoc] = useState(null);
 
-  return (
+  const content = (
     <>
       <div
-        className={`fixed bottom-0 left-0 right-0 z-20 bg-gradient-to-t from-background via-background/95 to-transparent pt-6 pb-3 px-4 transition-[left] duration-300 ease-out ${
+        className={`fixed bottom-0 left-0 right-0 z-20 bg-gradient-to-t from-background via-background to-transparent pt-8 pb-3.5 px-4 transition-[left] duration-300 ease-out ${
           sidebarExpanded ? 'md:left-64' : 'md:left-[68px]'
         }`}
       >
@@ -185,4 +186,6 @@ export function DockedPromptShell({ sidebarExpanded = false, disclaimer, childre
       <LegalModal doc={legalDoc} onClose={() => setLegalDoc(null)} />
     </>
   );
+
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
 }

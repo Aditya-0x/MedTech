@@ -37,7 +37,7 @@ function persistDismissal() {
   }
 }
 
-export default function OnboardingTour({ isOpen, onClose, onNavigate }) {
+export default function OnboardingTour({ isOpen, sidebarExpanded = false, onClose, onNavigate }) {
   const [stepIndex, setStepIndex] = useState(0);
 
   useEffect(() => {
@@ -91,10 +91,12 @@ export default function OnboardingTour({ isOpen, onClose, onNavigate }) {
       role="dialog"
       aria-modal="false"
       aria-labelledby="onboarding-tour-title"
-      className="fixed z-40 left-4 right-4 bottom-24 sm:left-5 sm:right-auto sm:w-[356px] md:left-[84px] md:bottom-6 rounded-3xl bg-white/88 dark:bg-[#161a19]/90 backdrop-blur-xl border border-black/[0.08] dark:border-white/[0.1] shadow-[0_12px_40px_rgba(20,30,26,0.12)] dark:shadow-[0_16px_48px_rgba(0,0,0,0.5)] p-5 animate-fade-in-up"
+      className={`fixed z-40 left-3 right-3 bottom-3 sm:left-5 sm:right-auto sm:w-[356px] sm:bottom-12 md:bottom-12 rounded-3xl bg-white/92 dark:bg-[#161a19]/92 backdrop-blur-xl border border-black/[0.08] dark:border-white/[0.1] shadow-[0_12px_40px_rgba(20,30,26,0.12)] dark:shadow-[0_16px_48px_rgba(0,0,0,0.5)] p-4 sm:p-5 transition-[left] duration-300 ease-out animate-fade-in-up ${
+        sidebarExpanded ? 'md:left-[272px]' : 'md:left-[84px]'
+      }`}
     >
       {/* Top row: progress label, optional route badge, close button */}
-      <div className="flex items-center justify-between gap-2 mb-3">
+      <div className="flex items-center justify-between gap-2 mb-2 sm:mb-3">
         <div className="flex items-center gap-2 min-w-0">
           <span className="font-ui text-[11px] font-semibold tracking-[0.04em] uppercase text-primary dark:text-primary-fixed">
             Quick tour · {stepIndex + 1}/{TOUR_STEPS.length}
@@ -103,6 +105,7 @@ export default function OnboardingTour({ isOpen, onClose, onNavigate }) {
             <button
               type="button"
               onClick={handleNavigateStep}
+              aria-label={`Open ${step.title} (${step.badge})`}
               className="px-2 py-0.5 rounded-full font-ui text-[11px] font-medium bg-primary/10 dark:bg-primary-fixed/12 text-primary dark:text-primary-fixed hover:bg-primary/15 dark:hover:bg-primary-fixed/20 transition-colors cursor-pointer"
             >
               {step.badge}
@@ -119,7 +122,7 @@ export default function OnboardingTour({ isOpen, onClose, onNavigate }) {
           onClick={dismiss}
           aria-label="Dismiss quick tour"
           title="Close (Esc)"
-          className="w-7 h-7 rounded-full flex items-center justify-center text-on-surface-variant/70 dark:text-white/55 hover:text-on-surface dark:hover:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors cursor-pointer shrink-0"
+          className="w-8 h-8 rounded-full flex items-center justify-center text-on-surface-variant/70 dark:text-white/55 hover:text-on-surface dark:hover:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors cursor-pointer shrink-0"
         >
           <span className="material-symbols-outlined text-[16px]">close</span>
         </button>
@@ -128,11 +131,11 @@ export default function OnboardingTour({ isOpen, onClose, onNavigate }) {
       {/* Content */}
       <h2
         id="onboarding-tour-title"
-        className="font-ui text-[15px] font-semibold tracking-[-0.015em] text-on-surface dark:text-white mb-1.5"
+        className="font-ui text-[14.5px] sm:text-[15px] font-semibold tracking-[-0.015em] text-on-surface dark:text-white mb-1"
       >
         {step.title}
       </h2>
-      <p className="font-body text-[13px] leading-relaxed text-on-surface-variant dark:text-white/70 mb-4">
+      <p className="font-body text-[12.5px] sm:text-[13px] leading-snug sm:leading-relaxed text-on-surface-variant dark:text-white/70 mb-3 sm:mb-4">
         {step.description}
       </p>
 

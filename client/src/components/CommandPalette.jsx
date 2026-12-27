@@ -30,6 +30,7 @@ export default function CommandPalette({
   onSignInClick,
   onLogout,
   onSelectReport,
+  onEditProfile,
 }) {
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
@@ -113,6 +114,19 @@ export default function CommandPalette({
         Icon: (props) => <ThemeIcon isDark={theme === 'dark'} {...props} />,
         run: () => onToggleTheme(),
       },
+      ...(user && onEditProfile
+        ? [
+            {
+              id: 'action-edit-profile',
+              group: 'Account',
+              label: 'Edit Profile',
+              description: 'Update your display name, photo, or cartoon avatar',
+              keywords: 'profile avatar photo picture name settings account',
+              Icon: UserNodeIcon,
+              run: () => onEditProfile(),
+            },
+          ]
+        : []),
       user
         ? {
             id: 'action-logout',
@@ -150,7 +164,7 @@ export default function CommandPalette({
     }
 
     return base;
-  }, [theme, user, recentReports, onNavigate, onToggleTheme, onExploreSample, onSignInClick, onLogout, onSelectReport]);
+  }, [theme, user, recentReports, onNavigate, onToggleTheme, onExploreSample, onSignInClick, onLogout, onSelectReport, onEditProfile]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
