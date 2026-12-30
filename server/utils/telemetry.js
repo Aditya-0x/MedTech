@@ -7,7 +7,10 @@ const TRACEPARENT_RE = /^00-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$/i;
 
 const buckets = new Map();
 
-function normalizeRouteKey(method, path) {
+function normalizeRouteKey(method, path, statusCode = 0, hasMatchedRoute = true) {
+  if (statusCode === 404 && !hasMatchedRoute) {
+    return `${method} UNMATCHED`;
+  }
   const clean = (path || '/').split('?')[0]
     .replace(/\/history\/[^/]+/g, '/history/:id')
     .replace(/\/jobs\/[^/]+/g, '/jobs/:id');
@@ -100,7 +103,7 @@ function telemetryMiddleware(req, res, next) {
   res.on('finish', () => {
     const durationMs = Number(process.hrtime.bigint() - startNs) / 1e6;
     const path = (req.originalUrl || req.url || '/').split('?')[0];
-    const routeKey = normalizeRouteKey(req.method, path);
+    const routeKey = normalizeRouteKey(req.method, path, res.statusCode, Boolean(req.route));
     recordMetric(routeKey, durationMs, res.statusCode);
 
     if (process.env.NODE_ENV === 'test') return;

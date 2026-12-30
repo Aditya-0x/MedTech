@@ -9,7 +9,7 @@ Med-Verify Pro is an AI-powered clinical fact-checking and generic medicine disc
 *   **Conversational Claim Verifier & Image OCR (`/`):**
     *   Unified pill prompt ([`ClaimInput`](client/src/components/ClaimInput.jsx)) supporting typed clinical claims and inline screenshot uploads via **Mistral OCR** (`mistral-ocr-latest` with Pixtral & Gemini Vision fallbacks).
     *   Multi-turn conversation flow ([`ConversationTurn`](client/src/components/ConversationTurn.jsx)) with inline animated thinking states, request cancellation (`Stop` via `AbortController`), and plain-English verdicts structured across `Overview`, `Takeaways`, and `Sources` tabs ([`ResultCard`](client/src/components/ResultCard.jsx)).
-*   **TruMeds Generic Finder (`/generics`):**
+*   **TruMeds Generic Finder (`/trumeds`):**
     *   Maps brand-name drugs or prescription photos to active generic formulations with INR price-hallucination guards inside the same pill/thread experience ([`GenericFinder`](client/src/components/GenericFinder.jsx)).
     *   Organized into `Overview`, `Savings & Safety`, and `Pharmacies` tabs, backed by nearby pharmacy search (Ola Maps + OpenStreetMap Overpass fallback) and a CSP-safe server-side reverse-geocoding endpoint (`GET /api/generic/location`) powering the bottom-right location pill.
 *   **Parallel Deep-Science Synthesis:** Fact-checks claims concurrently against 5 authoritative databases:
@@ -89,7 +89,7 @@ Med-Verify Pro is an AI-powered clinical fact-checking and generic medicine disc
 | `POST /api/generic/analyze` | Brand-to-generic analysis + nearby pharmacy lookup |
 | `GET /api/generic/location` | Server-side reverse geocoding (`?lat=&lng=`) returning a compact city/state label |
 | `GET /api/generic/health` | TruMeds service & circuit breaker health |
-| `POST /api/auth/*` | Registration (uniform `202`), password login, OTP (60s cooldown), Google OAuth, logout, `GET /api/auth/me`, and active-device session endpoints (`/sessions`) |
+| `POST /api/auth/*` | Registration (uniform `202`), password login, OTP (60s cooldown), Google OAuth, logout, `GET /api/auth/me`, `PATCH /api/auth/profile`, and active-device session endpoints (`/sessions`) |
 | `POST /api/verify/async`, `GET /api/jobs/:jobId` | Authenticated, owner-scoped async verification queue (`10 req/15min` per user) |
 | `GET/POST/DELETE /api/history`, `GET /api/history/:id` | Authenticated user report archive, `/history/:id` permalink fetch, and `+15` point attribution |
 
@@ -239,7 +239,7 @@ Optional live integration scripts (requiring real API keys or a running local se
 ```text
 MedTech/
 ├── client/                       # React + Vite Frontend
-│   ├── public/                   # aditya.jpg, favicon.svg & service-worker purge script
+│   ├── public/                   # aditya.jpg, avatars/, favicon.svg & service-worker purge script
 │   ├── src/
 │   │   ├── components/
 │   │   │   ├── About.jsx         # Zero-scroll About page & creator profile
@@ -254,6 +254,7 @@ MedTech/
 │   │   │   ├── LegalModal.jsx    # Privacy Policy & Terms modal
 │   │   │   ├── LoginModal.jsx    # Zero-enumeration OTP/Google auth modal
 │   │   │   ├── OnboardingTour.jsx # Dismissible 3-step first-visit onboarding card
+│   │   │   ├── ProfileModal.jsx  # Display name & avatar/photo editor modal
 │   │   │   ├── ResultCard.jsx    # Claims Overview / Takeaways / Sources tabbed card
 │   │   │   ├── SessionsPanel.jsx # Active logged-in devices list & revocation panel
 │   │   │   ├── Sidebar.jsx       # Collapsible left navigation rail

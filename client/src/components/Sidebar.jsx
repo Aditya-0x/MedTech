@@ -37,6 +37,7 @@ export default function Sidebar({
   onToggleExpand,
   onOpenCommandPalette,
   onEditProfile,
+  historyRefreshKey = 0,
 }) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [recentReports, setRecentReports] = useState([]);
@@ -80,7 +81,7 @@ export default function Sidebar({
       .catch(() => {});
 
     return () => controller.abort();
-  }, [isAuthenticated]);
+  }, [isAuthenticated, historyRefreshKey]);
 
   const handleNavClick = (item) => {
     setMobileOpen(false);

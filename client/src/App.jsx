@@ -181,6 +181,7 @@ export default function App() {
   const [suggestedClaim, setSuggestedClaim] = useState('');
   const [truMedsStage, setTruMedsStage] = useState('hero');
   const [truMedsResetKey, setTruMedsResetKey] = useState(0);
+  const [historyRefreshKey, setHistoryRefreshKey] = useState(0);
 
   const navigate = useNavigate();
   const location = useLocation();
@@ -350,6 +351,7 @@ export default function App() {
       if (data.newTotalPoints !== undefined) {
         setUser((prev) => (prev ? { ...prev, points: data.newTotalPoints } : prev));
       }
+      setHistoryRefreshKey((k) => k + 1);
     } catch (err) {
       console.error('Failed to auto-save report to history:', err);
       setTurns((prev) =>
@@ -563,6 +565,7 @@ export default function App() {
         onToggleExpand={() => setSidebarExpanded((prev) => !prev)}
         onOpenCommandPalette={() => setIsPaletteOpen(true)}
         onEditProfile={() => setIsProfileModalOpen(true)}
+        historyRefreshKey={historyRefreshKey}
       />
 
       {/* Main content shell shifted cleanly by desktop sidebar width */}

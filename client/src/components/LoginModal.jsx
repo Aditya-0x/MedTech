@@ -379,7 +379,7 @@ export default function LoginModal({ isOpen, onClose, onLoginSuccess, theme, onT
                       }`}
                     >
                       <span className="material-symbols-outlined text-[13px]">timer</span>
-                      {resendTimer > 0 ? `Expires in ${resendTimer}s` : 'Code expired — resend to continue'}
+                      {resendTimer > 0 ? `Expires in ${resendTimer}s` : 'Code may have expired — resend if needed'}
                     </span>
                   </div>
                   <div className="flex flex-col gap-1.5">
@@ -391,17 +391,15 @@ export default function LoginModal({ isOpen, onClose, onLoginSuccess, theme, onT
                       autoComplete="one-time-code"
                       maxLength="6"
                       placeholder="••••••"
-                      className="w-full bg-surface-container-lowest border border-outline-variant rounded-lg px-4 py-3 font-body tracking-[0.5em] text-center text-lg focus:border-primary focus:ring-1 focus:ring-primary outline-none disabled:opacity-50"
+                      className="w-full bg-surface-container-lowest border border-outline-variant rounded-lg px-4 py-3 font-body tracking-[0.5em] text-center text-lg focus:border-primary focus:ring-1 focus:ring-primary outline-none"
                       value={otp}
                       onChange={(e) => setOtp(e.target.value)}
-                      disabled={resendTimer === 0}
                       required
                     />
                   </div>
                   <button
                     type="submit"
-                    disabled={resendTimer === 0}
-                    className="bg-primary-container text-white py-3 rounded-full font-body font-medium hover:bg-primary-container/90 transition-colors w-full mt-2 flex items-center justify-center gap-2 disabled:opacity-45 disabled:cursor-not-allowed"
+                    className="bg-primary-container text-white py-3 rounded-full font-body font-medium hover:bg-primary-container/90 transition-colors w-full mt-2 flex items-center justify-center gap-2"
                   >
                     Confirm Access Code <span className="material-symbols-outlined text-sm">login</span>
                   </button>

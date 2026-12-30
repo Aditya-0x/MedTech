@@ -152,19 +152,15 @@ async function createSessionForUser(user, req) {
   const ipAddress = String(req?.ip || req?.socket?.remoteAddress || '').slice(0, 128) || null;
 
   if (typeof prisma.session?.create === 'function') {
-    try {
-      await prisma.session.create({
-        data: {
-          id: jti,
-          userId: user.id,
-          userAgent,
-          ipAddress,
-          expiresAt
-        }
-      });
-    } catch (err) {
-      console.error('⚠️ Session persistence failed:', err.message);
-    }
+    await prisma.session.create({
+      data: {
+        id: jti,
+        userId: user.id,
+        userAgent,
+        ipAddress,
+        expiresAt
+      }
+    });
   }
 
   const token = generateToken(user, jti);
@@ -574,11 +570,19 @@ router.post('/auth/send-otp', async (req, res) => {
       }
     });
 
-    // Send email with OTP
+    // Send email with OTP; roll back the stored OTP row if delivery fails so cooldown doesn't lock out retries
+    const rollbackOtp = () => {
+      if (typeof prisma.otp?.deleteMany === 'function') {
+        return prisma.otp.deleteMany({ where: { email: emailKey, otp: otpHash } }).catch(() => {});
+      }
+      return Promise.resolve();
+    };
+
     let emailSent = false;
     try {
       emailSent = await withCircuitBreaker('email', () => sendOtpEmail(emailKey, otpCode, OTP_TTL_SECONDS));
     } catch (emailErr) {
+      await rollbackOtp();
       console.error('❌ Send OTP email failure:', emailErr.message);
       return res.status(503).json({
         success: false,
@@ -588,6 +592,7 @@ router.post('/auth/send-otp', async (req, res) => {
     }
 
     if (!emailSent) {
+      await rollbackOtp();
       return res.status(500).json({
         success: false,
         error: 'Failed to send verification code. Please try again.',
@@ -682,15 +687,33 @@ router.post('/auth/verify-otp', async (req, res) => {
       }
 
       if (!verifyOtpHash(emailKey, otpTrimmed, otpDoc.otp)) {
-        const nextAttempts = otpDoc.attempts + 1;
-        if (nextAttempts >= MAX_OTP_ATTEMPTS) {
-          await tx.otp.deleteMany({ where: { id: otpDoc.id } });
-          return { outcome: 'TOO_MANY_ATTEMPTS' };
+        if (typeof tx.otp.updateMany === 'function') {
+          const incremented = await tx.otp.updateMany({
+            where: { id: otpDoc.id, otp: otpDoc.otp, attempts: { lt: MAX_OTP_ATTEMPTS } },
+            data: { attempts: { increment: 1 } }
+          });
+          if (incremented.count === 0) {
+            await tx.otp.deleteMany({ where: { id: otpDoc.id, attempts: { gte: MAX_OTP_ATTEMPTS } } });
+            return { outcome: 'TOO_MANY_ATTEMPTS' };
+          }
+          const latest = typeof tx.otp.findUnique === 'function'
+            ? await tx.otp.findUnique({ where: { id: otpDoc.id }, select: { attempts: true } })
+            : null;
+          if ((latest?.attempts ?? otpDoc.attempts + 1) >= MAX_OTP_ATTEMPTS) {
+            await tx.otp.deleteMany({ where: { id: otpDoc.id, attempts: { gte: MAX_OTP_ATTEMPTS } } });
+            return { outcome: 'TOO_MANY_ATTEMPTS' };
+          }
+        } else {
+          const nextAttempts = otpDoc.attempts + 1;
+          if (nextAttempts >= MAX_OTP_ATTEMPTS) {
+            await tx.otp.deleteMany({ where: { id: otpDoc.id } });
+            return { outcome: 'TOO_MANY_ATTEMPTS' };
+          }
+          await tx.otp.update({
+            where: { id: otpDoc.id },
+            data: { attempts: { increment: 1 } }
+          });
         }
-        await tx.otp.update({
-          where: { id: otpDoc.id },
-          data: { attempts: { increment: 1 } }
-        });
         return { outcome: 'INVALID_OTP' };
       }
 
@@ -703,12 +726,13 @@ router.post('/auth/verify-otp', async (req, res) => {
         return { outcome: 'INVALID_NAME' };
       }
 
-      // Atomically consume the OTP so concurrent requests cannot reuse it
+      // Atomically consume the OTP so concurrent requests cannot reuse or bypass attempt caps
       const consumed = await tx.otp.deleteMany({
         where: {
           id: otpDoc.id,
           otp: otpDoc.otp,
-          expiresAt: { gt: new Date() }
+          expiresAt: { gt: new Date() },
+          attempts: { lt: MAX_OTP_ATTEMPTS }
         }
       });
 

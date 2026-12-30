@@ -56,6 +56,8 @@ function computeAuditHash({
   return crypto.createHash('sha256').update(payload).digest('hex');
 }
 
+const AUDIT_CHAIN_LOCK_ID = 746291042;
+
 async function writeAuditLog({
   userId = null,
   action,
@@ -66,20 +68,24 @@ async function writeAuditLog({
 } = {}) {
   if (!prisma?.auditLog?.create) return null;
 
-  try {
+  const rawIp = req?.ip || req?.socket?.remoteAddress || null;
+  const ipAddress = typeof rawIp === 'string' && rawIp.length > 0 ? rawIp.slice(0, 128) : null;
+  const rawUa = req?.headers?.['user-agent'] || null;
+  const userAgent = typeof rawUa === 'string' && rawUa.length > 0 ? rawUa.slice(0, 512) : null;
+
+  const appendEntry = async (tx) => {
+    if (typeof tx.$executeRaw === 'function') {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(${AUDIT_CHAIN_LOCK_ID})`;
+    }
+
     let prevHash = GENESIS_HASH;
-    if (typeof prisma.auditLog.findFirst === 'function') {
-      const latest = await prisma.auditLog.findFirst({
-        orderBy: { createdAt: 'desc' },
+    if (typeof tx.auditLog?.findFirst === 'function') {
+      const latest = await tx.auditLog.findFirst({
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         select: { entryHash: true },
       });
       if (latest?.entryHash) prevHash = latest.entryHash;
     }
-
-    const rawIp = req?.ip || req?.socket?.remoteAddress || null;
-    const ipAddress = typeof rawIp === 'string' && rawIp.length > 0 ? rawIp.slice(0, 128) : null;
-    const rawUa = req?.headers?.['user-agent'] || null;
-    const userAgent = typeof rawUa === 'string' && rawUa.length > 0 ? rawUa.slice(0, 512) : null;
 
     const createdAt = new Date();
     const entryHash = computeAuditHash({
@@ -94,7 +100,7 @@ async function writeAuditLog({
       createdAt,
     });
 
-    return await prisma.auditLog.create({
+    return await tx.auditLog.create({
       data: {
         userId,
         action,
@@ -108,6 +114,13 @@ async function writeAuditLog({
         createdAt,
       },
     });
+  };
+
+  try {
+    if (typeof prisma.$transaction === 'function') {
+      return await prisma.$transaction(appendEntry);
+    }
+    return await appendEntry(prisma);
   } catch (err) {
     console.warn('[auditLog] Failed to write audit log:', err?.message || err);
     return null;

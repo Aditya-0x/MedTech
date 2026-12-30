@@ -138,8 +138,34 @@ export default function ResultCard({
           <span className="tabular-nums">{confidence}% confidence</span>
         </div>
 
-        {/* Copy action */}
+        {/* Save & Copy actions */}
         <div className="flex items-center gap-1.5">
+          {!isSaved && (onSave || (!isAuthenticated && onSignInRequired)) && (
+            <Tooltip
+              content={isAuthenticated ? 'Save report to your archive (+15 pts)' : 'Sign in to save this report'}
+              position="top"
+            >
+              <button
+                type="button"
+                disabled={isSaving}
+                onClick={() => {
+                  if (isAuthenticated) {
+                    onSave?.();
+                  } else {
+                    onSignInRequired?.();
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full font-ui text-[11.5px] font-medium text-primary dark:text-primary-fixed hover:bg-primary/10 dark:hover:bg-primary-fixed/10 transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-wait"
+              >
+                <span>{isSaving ? 'Saving...' : isAuthenticated ? 'Save' : 'Sign in to save'}</span>
+              </button>
+            </Tooltip>
+          )}
+          {isSaved && (
+            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full font-ui text-[11px] font-medium text-emerald-700 dark:text-primary-fixed bg-emerald-500/10 dark:bg-primary-fixed/10">
+              <span>Saved</span>
+            </span>
+          )}
           <Tooltip content={copiedAnswer ? 'Copied!' : 'Copy headline & summary'} position="top">
             <button
               type="button"

@@ -684,7 +684,8 @@ test.describe('Full App & Auth/History Route Smoke Checks', () => {
           for (const [k, v] of this._store.entries()) {
             const expiredMatch = where?.expiresAt?.lt && v.expiresAt < where.expiresAt.lt;
             const idMatch = where?.id && v.id === where.id;
-            if (expiredMatch || idMatch) {
+            const emailOtpMatch = where?.email && v.email === where.email && (!where.otp || v.otp === where.otp);
+            if (expiredMatch || idMatch || emailOtpMatch) {
               this._store.delete(k);
               count += 1;
             }
@@ -759,11 +760,14 @@ test.describe('Full App & Auth/History Route Smoke Checks', () => {
           : { status: 'unhealthy', error: 'Mock DB offline', timestamp: new Date().toISOString() },
       prisma: mockPrisma,
     });
+    let sendOtpImpl = async () => true;
     setModuleMock('../services/emailService.js', {
       sendWelcomeEmail: async () => true,
-      sendOtpEmail: async () => true,
+      sendOtpEmail: (...args) => sendOtpImpl(...args),
       sendContactEmail: async () => true,
     });
+    // Expose hook for tests that simulate SMTP failure
+    global.__setMockSendOtp = (fn) => { sendOtpImpl = fn; };
 
     // Clear modules that transitively imported prisma/db before mocks were installed
     for (const rel of ['../utils/auditLog.js', '../routes/auth.js', '../routes/verify.js', '../routes/history.js', '../index.js']) {
@@ -803,6 +807,11 @@ test.describe('Full App & Auth/History Route Smoke Checks', () => {
     const notFoundRes = await fetch(`${baseUrl}/api/does-not-exist`);
     assert.equal(notFoundRes.status, 404);
     assert.equal((await notFoundRes.json()).code, 'NOT_FOUND');
+
+    // Scanner / unmatched 404 paths must collapse into a single UNMATCHED latency bucket
+    const probeHealth = await (await fetch(`${baseUrl}/health`)).json();
+    assert.equal(probeHealth.metrics.latency['GET /api/does-not-exist'], undefined);
+    assert.ok(probeHealth.metrics.latency['GET UNMATCHED']?.count >= 1);
   });
 
   test('protected /api/auth/me and /api/history enforce JWT and persist mocked records', async () => {
@@ -1224,5 +1233,69 @@ test.describe('Full App & Auth/History Route Smoke Checks', () => {
     });
     assert.equal(badName.status, 400);
     assert.equal((await badName.json()).code, 'INVALID_NAME');
+  });
+
+  test('allows PATCH in CORS preflight, lists new /api endpoints, rolls back OTP on SMTP failure, and fails fast on session DB error', async () => {
+    // 1. CORS preflight allows PATCH
+    const corsRes = await fetch(`${baseUrl}/api/auth/profile`, {
+      method: 'OPTIONS',
+      headers: {
+        Origin: 'http://localhost:5173',
+        'Access-Control-Request-Method': 'PATCH',
+      },
+    });
+    assert.ok([200, 204].includes(corsRes.status));
+    const allowMethods = corsRes.headers.get('access-control-allow-methods') || '';
+    assert.ok(allowMethods.includes('PATCH'), `Expected PATCH in CORS methods, got: ${allowMethods}`);
+
+    // 2. /api lists newly added profile, sessions, verifyAsync, and admin endpoints
+    const apiData = await (await fetch(`${baseUrl}/api`)).json();
+    assert.equal(apiData.endpoints.auth.profile, 'PATCH /api/auth/profile');
+    assert.equal(apiData.endpoints.auth.sessions, 'GET /api/auth/sessions');
+    assert.equal(apiData.endpoints.verifyAsync, 'POST /api/verify/async');
+    assert.equal(apiData.endpoints.admin.metrics, 'GET /api/admin/metrics');
+
+    // 3. send-otp rolls back stored OTP row when SMTP delivery fails
+    const { prisma } = require('../prisma/client');
+    global.__setMockSendOtp(async () => false);
+    try {
+      const failRes = await fetch(`${baseUrl}/api/auth/send-otp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'smtp-fail@medverify.test' }),
+      });
+      assert.equal(failRes.status, 500);
+      const leftover = await prisma.otp.findUnique({ where: { email: 'smtp-fail@medverify.test' } });
+      assert.equal(leftover, null, 'OTP row must be rolled back on failed SMTP send');
+    } finally {
+      global.__setMockSendOtp(async () => true);
+    }
+
+    // 4. login fails fast (no JWT/cookie issued) if session persistence throws
+    const { hashPassword } = require('../utils/passwordHash');
+    const pwHash = await hashPassword('ClinicianPass!2026');
+    const origFindUnique = prisma.user.findUnique;
+    const origSessionCreate = prisma.session.create;
+    prisma.user.findUnique = async ({ where }) =>
+      where?.email === 'clinician@medverify.test'
+        ? { id: 'user-1', name: 'Dr. Test', email: 'clinician@medverify.test', passwordHash: pwHash, points: 0, picture: null }
+        : origFindUnique({ where });
+    prisma.session.create = async () => {
+      throw new Error('DB insert failed');
+    };
+    try {
+      const failLogin = await fetch(`${baseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'clinician@medverify.test', password: 'ClinicianPass!2026' }),
+      });
+      assert.equal(failLogin.status, 500);
+      assert.equal(failLogin.headers.get('set-cookie'), null);
+      const body = await failLogin.json();
+      assert.equal(body.token, undefined);
+    } finally {
+      prisma.user.findUnique = origFindUnique;
+      prisma.session.create = origSessionCreate;
+    }
   });
 });

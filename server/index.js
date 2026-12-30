@@ -73,7 +73,7 @@ app.use(cors((req, callback) => {
     return callback(null, {
       origin: true,
       credentials: true,
-      methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+      methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
       allowedHeaders: ['Content-Type', 'Authorization', 'Idempotency-Key', 'X-Request-Id', 'traceparent'],
       exposedHeaders: ['X-Request-Id', 'traceparent']
     });
@@ -179,6 +179,8 @@ app.get('/api', (req, res) => {
     description: 'Clinical fact-checking and evidence synthesis API',
     endpoints: {
       verify: 'POST /api/verify',
+      verifyAsync: 'POST /api/verify/async',
+      jobStatus: 'GET /api/jobs/:jobId',
       auth: {
         register: 'POST /api/auth/register',
         login: 'POST /api/auth/login',
@@ -186,16 +188,24 @@ app.get('/api', (req, res) => {
         verifyOtp: 'POST /api/auth/verify-otp',
         google: 'POST /api/auth/google',
         logout: 'POST /api/auth/logout',
-        me: 'GET /api/auth/me'
+        me: 'GET /api/auth/me',
+        profile: 'PATCH /api/auth/profile',
+        sessions: 'GET /api/auth/sessions',
+        revokeSession: 'DELETE /api/auth/sessions/:sessionId',
+        revokeOtherSessions: 'POST /api/auth/sessions/revoke-others'
       },
       history: {
         list: 'GET /api/history',
+        get: 'GET /api/history/:id',
         save: 'POST /api/history',
         delete: 'DELETE /api/history/:id'
       },
       generic: {
         analyze: 'POST /api/generic/analyze',
         location: 'GET /api/generic/location'
+      },
+      admin: {
+        metrics: 'GET /api/admin/metrics'
       }
     }
   });
