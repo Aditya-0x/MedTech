@@ -3,10 +3,22 @@ const router = express.Router();
 const { prisma } = require('../prisma/client');
 const { ensureDbConnected } = require('../config/db');
 const { authenticateToken } = require('./auth');
-const { TtlCache } = require('../utils/ttlCache');
+const { createAppCache } = require('../utils/cache');
 const { writeAuditLog } = require('../utils/auditLog');
+const {
+  encryptHistoryFields,
+  decryptHistoryRecord,
+  isFieldEncryptionEnabled
+} = require('../utils/fieldCrypto');
 
-const idempotencyCache = new TtlCache({ maxEntries: 500, defaultTtlMs: 10 * 60 * 1000 });
+const idempotencyCache = createAppCache({ namespace: 'mv:idem', maxEntries: 500, defaultTtlMs: 10 * 60 * 1000 });
+const REPORT_ID_REGEX = /^[a-zA-Z0-9_-]+$/;
+const MAX_DAILY_POINT_AWARDS = 10;
+const DAILY_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+function isValidReportId(reportId) {
+  return typeof reportId === 'string' && reportId.length >= 1 && reportId.length <= 64 && REPORT_ID_REGEX.test(reportId);
+}
 
 /**
  * GET /api/history?page=1&limit=20
@@ -45,15 +57,17 @@ router.get('/history', authenticateToken, async (req, res) => {
     const resolvedTotal = total || history.length;
     const totalPages = Math.max(1, Math.ceil(resolvedTotal / limit));
 
-    const formattedHistory = history.map(item => ({
-      id: item.id,
-      claim: item.claim,
-      verdict: item.verdict,
-      confidence: item.confidence,
-      synthesis: item.synthesis,
-      sources: item.sources,
-      savedAt: item.savedAt
-    }));
+    const formattedHistory = history.map(item =>
+      decryptHistoryRecord({
+        id: item.id,
+        claim: item.claim,
+        verdict: item.verdict,
+        confidence: item.confidence,
+        synthesis: item.synthesis,
+        sources: item.sources,
+        savedAt: item.savedAt
+      })
+    );
 
     res.json({
       success: true,
@@ -85,7 +99,7 @@ router.get('/history/:id', authenticateToken, async (req, res) => {
     const userId = req.user.id;
     const reportId = req.params.id;
 
-    if (!reportId || typeof reportId !== 'string') {
+    if (!isValidReportId(reportId)) {
       return res.status(400).json({
         success: false,
         error: 'Invalid report ID',
@@ -116,7 +130,7 @@ router.get('/history/:id', authenticateToken, async (req, res) => {
 
     res.json({
       success: true,
-      report: {
+      report: decryptHistoryRecord({
         id: item.id,
         claim: item.claim,
         verdict: item.verdict,
@@ -124,7 +138,7 @@ router.get('/history/:id', authenticateToken, async (req, res) => {
         synthesis: item.synthesis,
         sources: item.sources,
         savedAt: item.savedAt
-      }
+      })
     });
   } catch (err) {
     console.error('❌ Error fetching history item:', err.message);
@@ -149,7 +163,7 @@ router.post('/history', authenticateToken, async (req, res) => {
         ? `${userId}:${rawIdemKey.trim()}`
         : null;
     if (idemKey) {
-      const cached = idempotencyCache.get(idemKey);
+      const cached = await idempotencyCache.get(idemKey);
       if (cached) {
         return res.json({ ...cached, idempotentReplay: true });
       }
@@ -208,23 +222,60 @@ router.post('/history', authenticateToken, async (req, res) => {
     const POINTS_REWARD = 15;
     const savedAt = new Date();
 
+    const encryptionEnabled = isFieldEncryptionEnabled();
     const { savedReport, pointsAwarded, newTotalPoints } = await prisma.$transaction(async (tx) => {
-      // Prevent duplicate-claim point farming
-      const existingClaim = await tx.history.findFirst({
-        where: { userId, claim: claimText },
-        select: { id: true }
-      });
+      // Prevent duplicate-claim point farming (decrypt claims when random-IV encryption is active)
+      let existingClaim = null;
+      if (encryptionEnabled) {
+        const userClaims = await tx.history.findMany({
+          where: { userId },
+          select: { id: true, claim: true }
+        });
+        existingClaim = userClaims.find((row) => decryptHistoryRecord(row).claim === claimText) || null;
+      } else {
+        existingClaim = await tx.history.findFirst({
+          where: { userId, claim: claimText },
+          select: { id: true }
+        });
+      }
 
-      const awarded = existingClaim ? 0 : POINTS_REWARD;
+      let awarded = existingClaim ? 0 : POINTS_REWARD;
+      if (awarded > 0) {
+        const auditClient = typeof tx.auditLog?.count === 'function'
+          ? tx.auditLog
+          : typeof prisma.auditLog?.count === 'function'
+            ? prisma.auditLog
+            : null;
+        if (auditClient) {
+          const recentAwards = await auditClient.count({
+            where: {
+              userId,
+              action: 'history.save',
+              createdAt: { gt: new Date(Date.now() - DAILY_WINDOW_MS) },
+              metadata: { path: ['pointsAwarded'], gt: 0 }
+            }
+          });
+          if (recentAwards >= MAX_DAILY_POINT_AWARDS) {
+            awarded = 0;
+          }
+        }
+      }
+
+      const encryptedFields = encryptHistoryFields({
+        claim: claimText,
+        synthesis: synthesisText,
+        verdict: report.verdict,
+        sources: sourcesPayload
+      });
 
       const created = await tx.history.create({
         data: {
           userId,
-          claim: claimText,
-          verdict: report.verdict,
+          claim: encryptedFields.claim,
+          verdict: encryptedFields.verdict,
           confidence: confidenceStr,
-          synthesis: synthesisText,
-          sources: sourcesPayload,
+          synthesis: encryptedFields.synthesis,
+          sources: encryptedFields.sources,
           savedAt
         }
       });
@@ -264,7 +315,7 @@ router.post('/history', authenticateToken, async (req, res) => {
 
     const responsePayload = {
       success: true,
-      report: {
+      report: decryptHistoryRecord({
         id: savedReport.id,
         claim: savedReport.claim,
         verdict: savedReport.verdict,
@@ -272,26 +323,26 @@ router.post('/history', authenticateToken, async (req, res) => {
         synthesis: savedReport.synthesis,
         sources: savedReport.sources,
         savedAt: savedReport.savedAt
-      },
+      }),
       pointsAwarded,
       newTotalPoints
     };
     if (idemKey) {
-      idempotencyCache.set(idemKey, responsePayload);
+      await idempotencyCache.set(idemKey, responsePayload);
     }
     const verdictSummary =
-      typeof savedReport.verdict === 'string'
-        ? savedReport.verdict.slice(0, 64)
-        : savedReport.verdict && typeof savedReport.verdict === 'object'
-          ? (typeof savedReport.verdict.rating === 'string'
-              ? savedReport.verdict.rating
-              : typeof savedReport.verdict.verdict === 'string'
-                ? savedReport.verdict.verdict
-                : typeof savedReport.verdict.status === 'string'
-                  ? savedReport.verdict.status
+      typeof report.verdict === 'string'
+        ? report.verdict.slice(0, 64)
+        : report.verdict && typeof report.verdict === 'object'
+          ? (typeof report.verdict.rating === 'string'
+              ? report.verdict.rating
+              : typeof report.verdict.verdict === 'string'
+                ? report.verdict.verdict
+                : typeof report.verdict.status === 'string'
+                  ? report.verdict.status
                   : null)?.slice(0, 64) || null
           : null;
-    writeAuditLog({
+    await writeAuditLog({
       userId,
       action: 'history.save',
       resource: 'history',
@@ -300,7 +351,8 @@ router.post('/history', authenticateToken, async (req, res) => {
         claimLength: claimText.length,
         ...(verdictSummary && { verdict: verdictSummary }),
         pointsAwarded
-      }
+      },
+      req
     }).catch(() => {});
     res.json(responsePayload);
   } catch (err) {
@@ -323,7 +375,7 @@ router.delete('/history/:id', authenticateToken, async (req, res) => {
     const userId = req.user.id;
     const reportId = req.params.id;
 
-    if (!reportId || typeof reportId !== 'string') {
+    if (!isValidReportId(reportId)) {
       return res.status(400).json({
         success: false,
         error: 'Invalid report ID',
@@ -357,7 +409,8 @@ router.delete('/history/:id', authenticateToken, async (req, res) => {
       action: 'history.delete',
       resource: 'history',
       resourceId: reportId,
-      metadata: { deletedCount: deleted.count }
+      metadata: { deletedCount: deleted.count },
+      req
     }).catch(() => {});
     res.json({ success: true, message: 'Report successfully deleted from your history' });
   } catch (err) {

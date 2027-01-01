@@ -20,7 +20,7 @@ function escapeRegExp(str) {
  */
 function extractKeywords(claimText) {
   if (!claimText || typeof claimText !== 'string') {
-    return ['healthy lifestyle', 'preventive care'];
+    return [];
   }
 
   const text = claimText.toLowerCase();
@@ -29,7 +29,22 @@ function extractKeywords(claimText) {
     return pattern.test(text);
   });
 
-  return matched.length > 0 ? matched.slice(0, 3) : ['healthy lifestyle', 'preventive care'];
+  return matched.slice(0, 3);
+}
+
+/**
+ * Allow only valid http(s) URLs; return null otherwise.
+ */
+function sanitizeHttpUrl(rawUrl) {
+  if (typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!/^https?:\/\//i.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? trimmed : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -92,14 +107,16 @@ function extractSummary(topic) {
 /**
  * Search MyHealthfinder by keyword and return topic content
  */
-async function searchTopics(keyword) {
+async function searchTopics(keyword, options = {}) {
+  const { signal } = options || {};
   try {
     const response = await axios.get(`${HEALTHFINDER_BASE}/topicsearch.json`, {
       params: {
         keyword,
         lang: 'en'
       },
-      timeout: 8000
+      timeout: 8000,
+      ...(signal ? { signal } : {}),
     });
 
     const result = response.data?.Result;
@@ -112,7 +129,7 @@ async function searchTopics(keyword) {
       title: topic.Title,
       category: topic.Categories || 'General Health',
       content: extractSummary(topic),
-      url: topic.AccessibleVersion || topic.HealthfinderUrl || topic.MainContent?.Content?.[0]?.CallToAction?.[0]?.Url,
+      url: sanitizeHttpUrl(topic.AccessibleVersion || topic.HealthfinderUrl || topic.MainContent?.Content?.[0]?.CallToAction?.[0]?.Url),
       source: 'MyHealthfinder (ODPHP / HHS)'
     }));
   } catch (err) {
@@ -126,17 +143,22 @@ async function searchTopics(keyword) {
 /**
  * Get evidence-based recommendations from MyHealthfinder relevant to a claim
  * @param {string} claimText
+ * @param {{ signal?: AbortSignal }} [options]
  * @returns {Promise<Array>}
  */
-async function getHealthRecommendations(claimText) {
+async function getHealthRecommendations(claimText, options = {}) {
   const keywords = extractKeywords(claimText);
+  if (keywords.length === 0) {
+    return [];
+  }
+
   const allResults = [];
   const errors = [];
 
   await Promise.all(
     keywords.map(async (kw) => {
       try {
-        const results = await searchTopics(kw);
+        const results = await searchTopics(kw, options);
         allResults.push(...results);
       } catch (err) {
         errors.push(err);

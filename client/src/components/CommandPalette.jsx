@@ -243,6 +243,10 @@ export default function CommandPalette({
             ref={inputRef}
             id="command-palette-input"
             type="text"
+            role="combobox"
+            aria-expanded={filtered.length > 0}
+            aria-controls="command-palette-listbox"
+            aria-activedescendant={filtered.length > 0 ? `cmd-opt-${activeIndex}` : undefined}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Jump to a page, run an action, or open a recent report..."
@@ -260,15 +264,21 @@ export default function CommandPalette({
           </button>
         </div>
 
-        <div ref={listRef} className="max-h-[52vh] overflow-y-auto py-2 px-2 custom-scrollbar">
+        <div
+          ref={listRef}
+          id="command-palette-listbox"
+          role="listbox"
+          aria-label="Commands"
+          className="max-h-[52vh] overflow-y-auto py-2 px-2 custom-scrollbar"
+        >
           {filtered.length === 0 ? (
             <p className="px-4 py-8 text-center font-ui text-sm text-on-surface-variant dark:text-white/55">
               No matching commands for &ldquo;{query.trim()}&rdquo;.
             </p>
           ) : (
             grouped.map((group) => (
-              <div key={group.name} className="mb-2 last:mb-0">
-                <div className="px-3 pt-2 pb-1 font-ui text-[10.5px] font-semibold uppercase tracking-[0.06em] text-on-surface-variant/55 dark:text-white/40">
+              <div key={group.name} role="group" aria-label={group.name} className="mb-2 last:mb-0">
+                <div aria-hidden="true" className="px-3 pt-2 pb-1 font-ui text-[10.5px] font-semibold uppercase tracking-[0.06em] text-on-surface-variant/55 dark:text-white/40">
                   {group.name}
                 </div>
                 {group.items.map((item) => {
@@ -277,7 +287,10 @@ export default function CommandPalette({
                   return (
                     <button
                       key={item.id}
+                      id={`cmd-opt-${item.flatIndex}`}
                       type="button"
+                      role="option"
+                      aria-selected={isActive}
                       data-command-index={item.flatIndex}
                       onMouseEnter={() => setActiveIndex(item.flatIndex)}
                       onClick={() => {

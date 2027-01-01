@@ -6,20 +6,41 @@ const STOP_WORDS = new Set([
   'may', 'might', 'must', 'shall', 'from', 'they', 'them', 'their', 'there', 'here',
   'when', 'where', 'what', 'which', 'who', 'whom', 'whose', 'why', 'how', 'all',
   'any', 'some', 'each', 'every', 'both', 'few', 'more', 'most', 'other', 'such',
-  'than', 'too', 'very', 'just', 'only', 'also', 'even', 'still', 'does', 'did',
-  'into', 'about', 'over', 'under', 'between', 'among', 'through', 'because', 'been',
-  'being', 'make', 'makes', 'cause', 'causes', 'caused', 'cure', 'cures', 'cured',
-  'help', 'helps', 'helped', 'prevent', 'prevents', 'prevented', 'reduce', 'reduces',
-  'increase', 'increases', 'treat', 'treats', 'treatment', 'claim', 'claims', 'study',
-  'studies', 'research', 'people', 'patients', 'patient', 'doctor', 'doctors',
-  'health', 'medical', 'medicine', 'daily', 'really', 'actually', 'true', 'false',
-  'good', 'bad', 'best', 'take', 'taking', 'taken', 'use', 'used', 'using', 'shows',
-  'show', 'found', 'lead', 'leads', 'linked', 'recall', 'recalls', 'recalled', 'alert',
-  'alerts', 'safety', 'warning', 'warnings', 'drug', 'drugs', 'pill', 'pills', 'tablet',
-  'tablets', 'capsule', 'capsules'
+  'than', 'too', 'very', 'just', 'only', 'also', 'even', 'still', 'back', 'after',
+  'before', 'during', 'while', 'since', 'until', 'again', 'once', 'ever', 'never',
+  'always', 'often', 'rarely', 'sometimes', 'usually', 'generally', 'typically',
+  'commonly', 'frequently', 'occasionally', 'does', 'did', 'into', 'about', 'over',
+  'under', 'between', 'among', 'through', 'because', 'been', 'being', 'make', 'makes',
+  'made', 'making', 'cause', 'causes', 'caused', 'causing', 'cure', 'cures', 'cured',
+  'curing', 'help', 'helps', 'helped', 'helping', 'prevent', 'prevents', 'prevented',
+  'preventing', 'reduce', 'reduces', 'reduced', 'increase', 'increases', 'increased',
+  'improve', 'improves', 'improved', 'lower', 'lowers', 'lowered', 'higher', 'high',
+  'low', 'stop', 'stops', 'stopped', 'protect', 'protects', 'protected', 'boost',
+  'boosts', 'boosted', 'treat', 'treats', 'treated', 'treatment', 'treatments',
+  'claim', 'claims', 'claimed', 'study', 'studies', 'research', 'people', 'person',
+  'patients', 'patient', 'doctor', 'doctors', 'health', 'healthy', 'medical', 'medicine',
+  'medicines', 'medication', 'medications', 'clinical', 'trial', 'trials', 'therapy',
+  'regular', 'regularly', 'daily', 'normal', 'normally', 'common', 'really', 'actually',
+  'true', 'false', 'good', 'bad', 'best', 'better', 'worse', 'worst', 'take', 'taking',
+  'taken', 'use', 'used', 'using', 'shows', 'show', 'showed', 'shown', 'showing',
+  'found', 'lead', 'leads', 'leading', 'linked', 'associated', 'according', 'report',
+  'reports', 'reported', 'say', 'says', 'said', 'prove', 'proves', 'proved', 'proven',
+  'suggest', 'suggests', 'suggested', 'indicate', 'indicates', 'indicated', 'risk',
+  'risks', 'effect', 'effects', 'effective', 'safe', 'unsafe', 'dangerous', 'harmful',
+  'work', 'works', 'worked', 'working', 'get', 'gets', 'getting', 'give', 'gives',
+  'given', 'keep', 'keeps', 'become', 'becomes', 'know', 'known', 'think', 'thinks',
+  'need', 'needs', 'want', 'wants', 'new', 'old', 'many', 'much', 'less', 'least',
+  'same', 'different', 'day', 'days', 'week', 'weeks', 'month', 'months', 'year',
+  'years', 'time', 'times', 'morning', 'night', 'hour', 'hours', 'dose', 'doses',
+  'dosage', 'recall', 'recalls', 'recalled', 'alert', 'alerts', 'safety', 'warning',
+  'warnings', 'drug', 'drugs', 'pill', 'pills', 'tablet', 'tablets', 'capsule', 'capsules'
 ]);
 
 function extractFdaKeywords(claimText) {
+  if (!claimText || typeof claimText !== 'string') {
+    return [];
+  }
+
   const seen = new Set();
   const keywords = [];
   const tokens = claimText
@@ -28,8 +49,8 @@ function extractFdaKeywords(claimText) {
     .split(/\s+/);
 
   for (const raw of tokens) {
-    const word = raw.replace(/[^a-z0-9-]/g, '');
-    if (word.length >= 3 && !STOP_WORDS.has(word) && !seen.has(word)) {
+    const word = raw.replace(/[^a-z0-9-]/g, '').replace(/^-+|-+$/g, '');
+    if (word.length >= 3 && !/^\d+$/.test(word) && !STOP_WORDS.has(word) && !seen.has(word)) {
       seen.add(word);
       keywords.push(word);
       if (keywords.length >= 3) break;
@@ -48,13 +69,15 @@ function formatFdaDate(rawDate) {
 /**
  * Searches OpenFDA Drug Enforcement reports for active recalls or manufacturing alerts.
  * @param {string} claimText
+ * @param {{ signal?: AbortSignal }} [options]
  * @returns {Promise<Array>} List of recalls / safety alerts
  */
-async function searchFdaAlerts(claimText) {
-  if (!claimText || claimText.trim().length < 5) {
+async function searchFdaAlerts(claimText, options = {}) {
+  if (!claimText || typeof claimText !== 'string' || claimText.trim().length < 5) {
     return [];
   }
 
+  const { signal } = options || {};
   const keywords = extractFdaKeywords(claimText);
   if (keywords.length === 0) return [];
 
@@ -68,7 +91,10 @@ async function searchFdaAlerts(claimText) {
   try {
     console.log(`🔎 Querying OpenFDA for: "${keywords.join(', ')}"...`);
     const url = `https://api.fda.gov/drug/enforcement.json?search=${searchQuery}&limit=2`;
-    const response = await axios.get(url, { timeout: 10000 });
+    const response = await axios.get(url, {
+      timeout: 10000,
+      ...(signal ? { signal } : {}),
+    });
     const results = response.data?.results || [];
 
     const alerts = results.map(rec => ({

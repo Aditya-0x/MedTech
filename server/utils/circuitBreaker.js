@@ -40,9 +40,14 @@ class CircuitBreaker {
       isHalfOpenProbe = true;
     }
 
+    const controller = new AbortController();
     let timeoutId;
     const timeoutPromise = new Promise((_, reject) => {
-      timeoutId = setTimeout(() => reject(new Error('Operation timeout')), this.timeout);
+      timeoutId = setTimeout(() => {
+        const timeoutError = new Error('Operation timeout');
+        controller.abort(timeoutError);
+        reject(timeoutError);
+      }, this.timeout);
       if (typeof timeoutId.unref === 'function') {
         timeoutId.unref();
       }
@@ -50,14 +55,16 @@ class CircuitBreaker {
 
     try {
       const result = await Promise.race([
-        operation(),
+        operation(controller.signal),
         timeoutPromise
       ]);
 
       this.onSuccess();
       return result;
     } catch (error) {
-      this.onFailure();
+      if (error?.skipCircuitBreaker !== true) {
+        this.onFailure();
+      }
       throw error;
     } finally {
       clearTimeout(timeoutId);

@@ -28,6 +28,12 @@ function toPascalCase(snake: string): string {
     .join('');
 }
 
+// AWS-managed CloudFront origin-facing prefix lists (com.amazonaws.global.cloudfront.origin-facing)
+const CLOUDFRONT_ORIGIN_FACING_PREFIX_LISTS: Record<string, string> = {
+  'us-east-1': 'pl-3b927c52',
+  'ap-south-1': 'pl-9aa247f3',
+};
+
 export class MedVerifyStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props: MedVerifyStackProps) {
     super(scope, id, props);
@@ -38,6 +44,23 @@ export class MedVerifyStack extends cdk.Stack {
     const domainName = this.node.tryGetContext('domainName') as string | undefined;
     const enableCloudFront = String(this.node.tryGetContext('enableCloudFront') ?? 'true') !== 'false';
     const adminEmails = (this.node.tryGetContext('adminEmails') as string | undefined) || '';
+    const cloudFrontPrefixListId =
+      (this.node.tryGetContext('cloudFrontPrefixListId') as string | undefined) ||
+      CLOUDFRONT_ORIGIN_FACING_PREFIX_LISTS[this.region];
+    const lockAlbToCloudFront = enableCloudFront && Boolean(cloudFrontPrefixListId);
+    const enableOriginVerify = String(this.node.tryGetContext('enableOriginVerify') ?? 'false') === 'true';
+    const originVerifyHeader = this.node.tryGetContext('originVerifyHeader') as string | undefined;
+    const enableRedis = String(this.node.tryGetContext('enableRedis') ?? 'false') === 'true';
+    const redisSecretName =
+      (this.node.tryGetContext('redisSecretName') as string | undefined) ||
+      `med-verify/${envName}/redis_url`;
+
+    if (enableCloudFront && !cloudFrontPrefixListId) {
+      cdk.Annotations.of(this).addWarning(
+        `No CloudFront origin-facing prefix list ID configured for region "${this.region}". ` +
+          'ALB listener remains open to 0.0.0.0/0; pass -c cloudFrontPrefixListId=pl-xxxxxxxx to lock ingress.'
+      );
+    }
 
     // ==========================================
     // VPC Configuration
@@ -81,23 +104,10 @@ export class MedVerifyStack extends cdk.Stack {
     });
 
     // ==========================================
-    // ECR Repositories
+    // ECR Repository
     // ==========================================
     const serverRepo = new ecr.Repository(this, 'ServerRepo', {
       repositoryName: `med-verify/server-${envName}`,
-      imageScanOnPush: true,
-      removalPolicy: isProd ? cdk.RemovalPolicy.RETAIN : cdk.RemovalPolicy.DESTROY,
-      emptyOnDelete: !isProd,
-      lifecycleRules: [
-        {
-          maxImageCount: 10,
-          tagStatus: ecr.TagStatus.ANY,
-        },
-      ],
-    });
-
-    const clientRepo = new ecr.Repository(this, 'ClientRepo', {
-      repositoryName: `med-verify/client-${envName}`,
       imageScanOnPush: true,
       removalPolicy: isProd ? cdk.RemovalPolicy.RETAIN : cdk.RemovalPolicy.DESTROY,
       emptyOnDelete: !isProd,
@@ -119,7 +129,7 @@ export class MedVerifyStack extends cdk.Stack {
       generateSecretString: {
         secretStringTemplate: JSON.stringify({ username: 'medverify' }),
         generateStringKey: 'password',
-        excludeCharacters: '"@/\\\'`#%?&: ',
+        excludeCharacters: '"@/\\\'`#%?&:$ ',
         passwordLength: 32,
       },
     });
@@ -174,6 +184,10 @@ export class MedVerifyStack extends cdk.Stack {
         passwordLength: 64,
       },
     });
+
+    const redisUrlSecret = enableRedis
+      ? secretsmanager.Secret.fromSecretNameV2(this, 'RedisUrlSecret', redisSecretName)
+      : undefined;
 
     // Plain-string secrets (update via AWS Secrets Manager CLI/Console after initial deploy)
     const plainSecretNames = [
@@ -274,6 +288,14 @@ export class MedVerifyStack extends cdk.Stack {
       ],
       secrets: {
         JWT_SECRET: ecs.Secret.fromSecretsManager(appSecrets, 'JWT_SECRET'),
+        // Add a 32-byte hex DATA_ENCRYPTION_KEY field to med-verify/<env>/app-secrets before starting tasks on a fresh env
+        DATA_ENCRYPTION_KEY: ecs.Secret.fromSecretsManager(appSecrets, 'DATA_ENCRYPTION_KEY'),
+        ...(enableOriginVerify
+          ? { ORIGIN_VERIFY_SECRET: ecs.Secret.fromSecretsManager(appSecrets, 'ORIGIN_VERIFY_SECRET') }
+          : {}),
+        ...(redisUrlSecret
+          ? { REDIS_URL: ecs.Secret.fromSecretsManager(redisUrlSecret) }
+          : {}),
         DB_USER: ecs.Secret.fromSecretsManager(dbSecret, 'username'),
         DB_PASSWORD: ecs.Secret.fromSecretsManager(dbSecret, 'password'),
         GOOGLE_API_KEY: ecs.Secret.fromSecretsManager(plainSecrets.GOOGLE_API_KEY),
@@ -316,10 +338,27 @@ export class MedVerifyStack extends cdk.Stack {
       minHealthyPercent: 50,
       maxHealthyPercent: 200,
       circuitBreaker: { rollback: true },
+      openListener: !lockAlbToCloudFront,
       certificate,
       redirectHTTP: Boolean(certificate),
       protocol: certificate ? elbv2.ApplicationProtocol.HTTPS : elbv2.ApplicationProtocol.HTTP,
     });
+
+    if (lockAlbToCloudFront && cloudFrontPrefixListId) {
+      const cloudFrontOriginPeer = ec2.Peer.prefixList(cloudFrontPrefixListId);
+      alb.connections.allowFrom(
+        cloudFrontOriginPeer,
+        ec2.Port.tcp(80),
+        'Allow CloudFront origin-facing prefix list to reach ALB on HTTP'
+      );
+      if (certificate) {
+        alb.connections.allowFrom(
+          cloudFrontOriginPeer,
+          ec2.Port.tcp(443),
+          'Allow CloudFront origin-facing prefix list to reach ALB on HTTPS'
+        );
+      }
+    }
 
     if (desiredCount === 0) {
       const cfnService = serverService.service.node.defaultChild as ecs.CfnService;
@@ -420,6 +459,21 @@ export class MedVerifyStack extends cdk.Stack {
         ),
       });
 
+      // Optional defense-in-depth header. Set -c enableOriginVerify=true only after adding
+      // ORIGIN_VERIFY_SECRET to med-verify/<env>/app-secrets. Pass -c originVerifyHeader=... only
+      // from a CI secret, or omit it to resolve dynamically via CloudFormation Secrets Manager
+      // reference (note: secret rotation requires a stack update to refresh CloudFront).
+      // Primary secret-free L3/L4 origin lock is the CloudFront prefix-list rule on the ALB SG.
+      const albOriginCustomHeaders = enableOriginVerify
+        ? {
+            'X-Origin-Verify':
+              originVerifyHeader ||
+              cdk.SecretValue.secretsManager(appSecrets.secretArn, {
+                jsonField: 'ORIGIN_VERIFY_SECRET',
+              }).unsafeUnwrap(),
+          }
+        : undefined;
+
       const albOrigin = new origins.HttpOrigin(
         certificate && domainName ? domainName : alb.loadBalancerDnsName,
         {
@@ -427,6 +481,7 @@ export class MedVerifyStack extends cdk.Stack {
             ? cloudfront.OriginProtocolPolicy.HTTPS_ONLY
             : cloudfront.OriginProtocolPolicy.HTTP_ONLY,
           readTimeout: cdk.Duration.seconds(60),
+          ...(albOriginCustomHeaders ? { customHeaders: albOriginCustomHeaders } : {}),
         }
       );
 
@@ -446,18 +501,18 @@ export class MedVerifyStack extends cdk.Stack {
           strictTransportSecurity: {
             accessControlMaxAge: cdk.Duration.days(365),
             includeSubdomains: true,
-            preload: false,
+            preload: true,
             override: true,
           },
           contentSecurityPolicy: {
             contentSecurityPolicy: [
               "default-src 'self'",
-              "script-src 'self' 'unsafe-inline' https://accounts.google.com https://pagead2.googlesyndication.com https://*.googlesyndication.com https://partner.googleadservices.com https://tpc.googlesyndication.com",
+              "script-src 'self' 'unsafe-inline' https://accounts.google.com https://challenges.cloudflare.com",
               "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com",
               "font-src 'self' https://fonts.gstatic.com",
-              "img-src 'self' data: blob: https://images.unsplash.com https://lh3.googleusercontent.com https://ui-avatars.com https://pagead2.googlesyndication.com https://*.googlesyndication.com",
-              "connect-src 'self' https://accounts.google.com https://pagead2.googlesyndication.com https://*.googlesyndication.com https://googleads.g.doubleclick.net",
-              "frame-src 'self' https://accounts.google.com https://pagead2.googlesyndication.com https://*.googlesyndication.com https://googleads.g.doubleclick.net",
+              "img-src 'self' data: blob: https://images.unsplash.com https://lh3.googleusercontent.com https://ui-avatars.com",
+              "connect-src 'self' https://accounts.google.com https://challenges.cloudflare.com",
+              "frame-src 'self' https://accounts.google.com https://challenges.cloudflare.com",
               "frame-ancestors 'none'",
               "base-uri 'self'",
               "form-action 'self'",
@@ -492,6 +547,13 @@ export class MedVerifyStack extends cdk.Stack {
           ],
         },
         additionalBehaviors: {
+          '/api': {
+            origin: albOrigin,
+            viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
+            allowedMethods: cloudfront.AllowedMethods.ALLOW_ALL,
+            cachePolicy: cloudfront.CachePolicy.CACHING_DISABLED,
+            originRequestPolicy: cloudfront.OriginRequestPolicy.ALL_VIEWER_EXCEPT_HOST_HEADER,
+          },
           '/api/*': {
             origin: albOrigin,
             viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
@@ -532,7 +594,11 @@ export class MedVerifyStack extends cdk.Stack {
             'token.actions.githubusercontent.com:aud': 'sts.amazonaws.com',
           },
           StringLike: {
-            'token.actions.githubusercontent.com:sub': 'repo:Aditya-0x/MedTech:*',
+            'token.actions.githubusercontent.com:sub': [
+              'repo:Aditya-0x/MedTech:ref:refs/heads/main',
+              'repo:Aditya-0x/MedTech:environment:staging',
+              'repo:Aditya-0x/MedTech:environment:prod',
+            ],
           },
         },
         'sts:AssumeRoleWithWebIdentity'
@@ -555,7 +621,7 @@ export class MedVerifyStack extends cdk.Stack {
                 'ecr:PutImage',
                 'ecr:UploadLayerPart',
               ],
-              resources: [serverRepo.repositoryArn, clientRepo.repositoryArn],
+              resources: [serverRepo.repositoryArn],
             }),
             new iam.PolicyStatement({
               actions: ['ecs:DescribeTaskDefinition', 'ecs:RegisterTaskDefinition'],
@@ -670,11 +736,6 @@ export class MedVerifyStack extends cdk.Stack {
     new cdk.CfnOutput(this, 'ServerRepoUri', {
       value: serverRepo.repositoryUri,
       exportName: `MedVerify-${envName}-ServerRepoUri`,
-    });
-
-    new cdk.CfnOutput(this, 'ClientRepoUri', {
-      value: clientRepo.repositoryUri,
-      exportName: `MedVerify-${envName}-ClientRepoUri`,
     });
 
     new cdk.CfnOutput(this, 'FrontendBucketName', {

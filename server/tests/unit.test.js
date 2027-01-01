@@ -1,5 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const http = require('node:http');
 const path = require('node:path');
 const axios = require('axios');
@@ -25,6 +26,33 @@ const {
   callWithModelFallback,
 } = require('../services/geminiClient');
 const { parseCoordinates } = require('../services/pharmacyLocator');
+const { sanitizeDrugPricing, isPharmacyIntent } = require('../services/genericDrugService');
+const { extractMedicalKeywords } = require('../services/pubmedService');
+const { extractIndicators } = require('../services/whoApi');
+const { createAppCache, getActiveCacheBackend } = require('../utils/cache');
+
+function extractCookieToken(res, cookieName = 'mv_token') {
+  const setCookie = res.headers.get('set-cookie') || '';
+  const match = setCookie.match(new RegExp(`${cookieName}=([^;]+)`));
+  return match ? decodeURIComponent(match[1]) : null;
+}
+
+function issueTestJwt(prismaSessionStore, payload, expiresInMs = 3600_000) {
+  const jwt = require('jsonwebtoken');
+  const jti = crypto.randomUUID();
+  prismaSessionStore.set(jti, {
+    id: jti,
+    userId: payload.id,
+    createdAt: new Date(),
+    lastSeenAt: new Date(),
+    expiresAt: new Date(Date.now() + expiresInMs),
+    revokedAt: null,
+  });
+  return jwt.sign({ ...payload, jti }, process.env.JWT_SECRET, {
+    algorithm: 'HS256',
+    expiresIn: '1h',
+  });
+}
 
 function resetAllCircuitBreakers() {
   for (const breaker of Object.values(circuitBreakers)) {
@@ -195,6 +223,21 @@ test.describe('circuitBreaker', () => {
 
     const health = getCircuitBreakerHealth();
     assert.ok(health.gemini && health.who && health.pubmed && health.mistral);
+  });
+
+  test('aborts AbortSignal when an operation exceeds timeout', async () => {
+    const breaker = new CircuitBreaker({ failureThreshold: 3, resetTimeout: 100, timeout: 25 });
+    let aborted = false;
+    await assert.rejects(
+      breaker.execute((signal) => new Promise((_, reject) => {
+        signal.addEventListener('abort', () => {
+          aborted = true;
+          reject(signal.reason || new Error('Aborted'));
+        });
+      })),
+      /Operation timeout/
+    );
+    assert.equal(aborted, true, 'CircuitBreaker must abort signal on timeout');
   });
 });
 
@@ -378,6 +421,86 @@ test.describe('geminiClient', () => {
 });
 
 // ==========================================
+// 4b. Wave 1-3 Regression Checks (Pure / Unmocked Modules)
+// ==========================================
+test.describe('Wave 1-3 Regression Checks', () => {
+  test('H7: sanitizeDrugPricing validates bounds, rejects inverted/NaN prices, and recomputes savings', () => {
+    assert.deepEqual(
+      sanitizeDrugPricing({ avgPriceBrand: 100, avgPriceGeneric: 25, savingsPercentage: 99 }),
+      { avgPriceBrand: 100, avgPriceGeneric: 25, savingsPercentage: 75 }
+    );
+    assert.deepEqual(
+      sanitizeDrugPricing({ avgPriceBrand: 50, avgPriceGeneric: 80, savingsPercentage: 40 }),
+      { avgPriceBrand: 50, avgPriceGeneric: 80, savingsPercentage: 0 }
+    );
+    assert.deepEqual(
+      sanitizeDrugPricing({ avgPriceBrand: -10, avgPriceGeneric: 'NaN', savingsPercentage: 50 }),
+      { avgPriceBrand: null, avgPriceGeneric: null, savingsPercentage: 0 }
+    );
+    assert.deepEqual(
+      sanitizeDrugPricing({ avgPriceBrand: 999999, avgPriceGeneric: 10, savingsPercentage: 99 }),
+      { avgPriceBrand: null, avgPriceGeneric: 10, savingsPercentage: 0 }
+    );
+  });
+
+  test('M10: PubMed uses grouped OR keywords and WHO maps covid without unrelated fallbacks', () => {
+    const pmQuery = extractMedicalKeywords('Does regular aerobic exercise lower hypertension and diabetes risk?');
+    assert.ok(pmQuery.includes(' OR '), `Expected OR-grouped PubMed query, got: ${pmQuery}`);
+    assert.ok(!pmQuery.includes(' AND '), `PubMed query should not use brittle AND chaining: ${pmQuery}`);
+
+    const covidIndicators = extractIndicators('COVID-19 vaccines reduce severe hospitalization.');
+    assert.ok(covidIndicators.length > 0, 'COVID-19 claim should map to WHO indicators');
+    assert.deepEqual(extractIndicators('Does drinking cold water hurt digestion?'), []);
+  });
+
+  test('M12: getActiveCacheBackend reports memory when Redis is unset and checkDbHealth masks raw error messages', async () => {
+    const prevRedis = process.env.REDIS_URL;
+    delete process.env.REDIS_URL;
+    try {
+      const appCache = createAppCache('test-wave', { maxEntries: 10, defaultTtlMs: 1000 });
+      assert.equal(appCache.backend, 'memory');
+      assert.equal(getActiveCacheBackend(), 'memory');
+    } finally {
+      if (prevRedis !== undefined) process.env.REDIS_URL = prevRedis;
+    }
+
+    const prismaPath = require.resolve(path.resolve(__dirname, '../prisma/client.js'));
+    const dbPath = require.resolve(path.resolve(__dirname, '../config/db.js'));
+    const prevPrismaMod = require.cache[prismaPath];
+    const prevDbMod = require.cache[dbPath];
+    const prevDbUrl = process.env.DATABASE_URL;
+    const origConsoleError = console.error;
+    console.error = () => {};
+    process.env.DATABASE_URL = 'postgresql://test:test@localhost:5432/test';
+    try {
+      setModuleMock('../prisma/client.js', {
+        prisma: {
+          $connect: async () => {},
+          $queryRaw: async () => {
+            throw new Error('postgresql://secret-user:secret-pass@internal-rds:5432/db refused');
+          },
+        },
+        disconnectPrisma: async () => {},
+      });
+      delete require.cache[dbPath];
+      const { checkDbHealth } = require('../config/db');
+      const health = await checkDbHealth();
+      assert.equal(health.status, 'unhealthy');
+      assert.equal(health.error, 'Database connectivity check failed');
+      assert.ok(!JSON.stringify(health).includes('secret-pass'));
+    } finally {
+      console.error = origConsoleError;
+      if (prevDbUrl === undefined) delete process.env.DATABASE_URL;
+      else process.env.DATABASE_URL = prevDbUrl;
+      if (prevPrismaMod) require.cache[prismaPath] = prevPrismaMod;
+      else delete require.cache[prismaPath];
+      if (prevDbMod) require.cache[dbPath] = prevDbMod;
+      else delete require.cache[dbPath];
+    }
+  });
+});
+
+// ==========================================
 // 5. Route Smoke Checks (Verify & Generic)
 // ==========================================
 test.describe('Verify & Generic Route Smoke Checks', () => {
@@ -423,6 +546,23 @@ test.describe('Verify & Generic Route Smoke Checks', () => {
       },
     });
     setModuleMock('../services/genericDrugService.js', {
+      isPharmacyIntent,
+      routeTruMedsMessage: async ({ message }) => {
+        if (isPharmacyIntent(message)) {
+          return { intent: 'pharmacy_lookup', searchQuery: '', answer: '', keyPoints: [], warnings: [], _modelUsed: 'deterministic' };
+        }
+        if (/dolo/i.test(message)) {
+          return { intent: 'medicine_search', searchQuery: 'Dolo 650', answer: '', keyPoints: [], warnings: [], _modelUsed: 'gemini-4-hydrogen' };
+        }
+        return {
+          intent: 'followup_question',
+          searchQuery: '',
+          answer: 'Take this antibiotic with food to reduce stomach upset.',
+          keyPoints: ['Complete the full prescribed course', 'Store below 25C'],
+          warnings: ['Consult a doctor if you develop a rash.'],
+          _modelUsed: 'gemini-4-hydrogen',
+        };
+      },
       analyzeGenericMedicine: async ({ brandSearch }) => ({
         brandName: brandSearch || 'Crocin',
         genericName: 'Paracetamol',
@@ -525,6 +665,14 @@ test.describe('Verify & Generic Route Smoke Checks', () => {
     const badMimeRes = await fetch(`${baseUrl}/api/verify`, { method: 'POST', body: form });
     assert.equal(badMimeRes.status, 400);
     assert.equal((await badMimeRes.json()).code, 'INVALID_FILE_FORMAT');
+
+    const tooLongRes = await fetch(`${baseUrl}/api/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ claim: 'a'.repeat(5001) }),
+    });
+    assert.equal(tooLongRes.status, 400);
+    assert.equal((await tooLongRes.json()).code, 'CLAIM_TOO_LONG');
   });
 
   test('POST /api/generic/analyze returns drug report and validates coordinates/input', async () => {
@@ -554,6 +702,31 @@ test.describe('Verify & Generic Route Smoke Checks', () => {
     });
     assert.equal(missingRes.status, 400);
     assert.equal((await missingRes.json()).code, 'MISSING_INPUT');
+
+    const longBrandRes = await fetch(`${baseUrl}/api/generic/analyze`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ brandSearch: 'a'.repeat(301) }),
+    });
+    assert.equal(longBrandRes.status, 400);
+    assert.equal((await longBrandRes.json()).code, 'INPUT_TOO_LONG');
+
+    // Valid PNG magic bytes without imageConsent must be rejected with 400 IMAGE_CONSENT_REQUIRED
+    const pngBytes = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+      0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    ]);
+    const verifyNoConsent = new FormData();
+    verifyNoConsent.append('image', new Blob([pngBytes], { type: 'image/png' }), 'test.png');
+    const vncRes = await fetch(`${baseUrl}/api/verify`, { method: 'POST', body: verifyNoConsent });
+    assert.equal(vncRes.status, 400);
+    assert.equal((await vncRes.json()).code, 'IMAGE_CONSENT_REQUIRED');
+
+    const genericNoConsent = new FormData();
+    genericNoConsent.append('image', new Blob([pngBytes], { type: 'image/png' }), 'rx.png');
+    const gncRes = await fetch(`${baseUrl}/api/generic/analyze`, { method: 'POST', body: genericNoConsent });
+    assert.equal(gncRes.status, 400);
+    assert.equal((await gncRes.json()).code, 'IMAGE_CONSENT_REQUIRED');
   });
 
   test('GET /api/generic/location resolves place name and validates coordinates', async () => {
@@ -567,6 +740,63 @@ test.describe('Verify & Generic Route Smoke Checks', () => {
     assert.equal(badRes.status, 400);
     assert.equal((await badRes.json()).code, 'INVALID_COORDINATES');
   });
+
+  test('POST /api/generic/chat routes pharmacy lookup, follow-up question, and medicine search cleanly', async () => {
+    assert.equal(isPharmacyIntent('pharmacy near me'), true);
+    assert.equal(isPharmacyIntent('where can I buy this generic'), true);
+    assert.equal(isPharmacyIntent('can I take Bedom-200 with milk?'), false);
+
+    // Pharmacy intent without coordinates prompts for location instead of returning "Not applicable"
+    const pharmNoLoc = await (await fetch(`${baseUrl}/api/generic/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: 'pharmacy near me' }),
+    })).json();
+    assert.equal(pharmNoLoc.success, true);
+    assert.equal(pharmNoLoc.intent, 'pharmacy_lookup');
+    assert.equal(pharmNoLoc.needsLocation, true);
+
+    // Pharmacy intent with coordinates returns sorted nearby shops
+    const pharmWithLoc = await (await fetch(`${baseUrl}/api/generic/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: 'pharmacy near me', latitude: 12.9716, longitude: 77.5946 }),
+    })).json();
+    assert.equal(pharmWithLoc.intent, 'pharmacy_lookup');
+    assert.equal(pharmWithLoc.needsLocation, false);
+    assert.equal(pharmWithLoc.pharmacies.length, 1);
+
+    // Follow-up question returns grounded plain-English answer + keyPoints + warnings
+    const followup = await (await fetch(`${baseUrl}/api/generic/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        message: 'Can I take this after food?',
+        context: { brandName: 'Bedom-200', genericName: 'Cefpodoxime Proxetil' },
+      }),
+    })).json();
+    assert.equal(followup.intent, 'followup_question');
+    assert.ok(followup.answer.includes('stomach upset'));
+    assert.equal(followup.keyPoints.length, 2);
+
+    // New medicine search returns full medicine report
+    const switchMed = await (await fetch(`${baseUrl}/api/generic/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: 'What is the generic for Dolo 650?' }),
+    })).json();
+    assert.equal(switchMed.intent, 'medicine_search');
+    assert.equal(switchMed.report.genericName, 'Paracetamol');
+
+    // Oversized message rejected upfront
+    const tooLong = await fetch(`${baseUrl}/api/generic/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: 'a'.repeat(501) }),
+    });
+    assert.equal(tooLong.status, 400);
+    assert.equal((await tooLong.json()).code, 'INPUT_TOO_LONG');
+  });
 });
 
 // ==========================================
@@ -578,6 +808,7 @@ test.describe('Full App & Auth/History Route Smoke Checks', () => {
   let dbHealthy = true;
   let mockHistoryItems = [];
   let userPoints = 0;
+  let mockPrismaRef = null;
 
   test.before(async () => {
     resetAllCircuitBreakers();
@@ -632,6 +863,13 @@ test.describe('Full App & Auth/History Route Smoke Checks', () => {
           picture: null,
           createdAt: new Date().toISOString(),
         }),
+        delete: async ({ where }) => {
+          mockHistoryItems = mockHistoryItems.filter((h) => h.userId !== where.id);
+          for (const [sid, srow] of mockPrisma.session._store.entries()) {
+            if (srow.userId === where.id) mockPrisma.session._store.delete(sid);
+          }
+          return { id: where.id };
+        },
       },
       history: {
         findMany: async ({ where } = {}) =>
@@ -732,20 +970,49 @@ test.describe('Full App & Auth/History Route Smoke Checks', () => {
           }
           return { count };
         },
+        async deleteMany({ where } = {}) {
+          let count = 0;
+          const clauses = Array.isArray(where?.OR) ? where.OR : [];
+          for (const [id, row] of this._store.entries()) {
+            const matched = clauses.some((c) => {
+              if (c.expiresAt?.lt && row.expiresAt && new Date(row.expiresAt) < c.expiresAt.lt) return true;
+              if (c.revokedAt?.lt && row.revokedAt && new Date(row.revokedAt) < c.revokedAt.lt) return true;
+              return false;
+            });
+            if (matched) {
+              this._store.delete(id);
+              count += 1;
+            }
+          }
+          return { count };
+        },
       },
       auditLog: {
         _rows: [],
         async findFirst() {
           return this._rows.length > 0 ? { entryHash: this._rows[this._rows.length - 1].entryHash } : null;
         },
+        async count({ where } = {}) {
+          return this._rows.filter((row) => {
+            if (where?.userId && row.userId !== where.userId) return false;
+            if (where?.action && row.action !== where.action) return false;
+            if (where?.createdAt?.gt && new Date(row.createdAt || Date.now()) <= where.createdAt.gt) return false;
+            if (where?.metadata?.path?.[0] === 'pointsAwarded' && where.metadata.gt !== undefined) {
+              const pts = row.metadata?.pointsAwarded ?? 0;
+              if (!(pts > where.metadata.gt)) return false;
+            }
+            return true;
+          }).length;
+        },
         async create({ data }) {
-          const row = { id: `audit-${this._rows.length + 1}`, ...data };
+          const row = { id: `audit-${this._rows.length + 1}`, createdAt: new Date(), ...data };
           this._rows.push(row);
           return row;
         },
       },
     };
     mockPrisma.$transaction = async (callback) => callback(mockPrisma);
+    mockPrismaRef = mockPrisma;
 
     setModuleMock('../prisma/client.js', {
       prisma: mockPrisma,
@@ -819,11 +1086,22 @@ test.describe('Full App & Auth/History Route Smoke Checks', () => {
     assert.equal(unauthRes.status, 401);
 
     const jwt = require('jsonwebtoken');
-    const token = jwt.sign(
+    const missingJtiToken = jwt.sign(
       { id: 'user-1', email: 'clinician@medverify.test', name: 'Dr. Test' },
       process.env.JWT_SECRET,
       { algorithm: 'HS256', expiresIn: '1h' }
     );
+    const missingJtiRes = await fetch(`${baseUrl}/api/auth/me`, {
+      headers: { Authorization: `Bearer ${missingJtiToken}` },
+    });
+    assert.equal(missingJtiRes.status, 401);
+    assert.equal((await missingJtiRes.json()).code, 'INVALID_TOKEN');
+
+    const token = issueTestJwt(mockPrismaRef.session._store, {
+      id: 'user-1',
+      email: 'clinician@medverify.test',
+      name: 'Dr. Test',
+    });
     const headers = {
       Authorization: `Bearer ${token}`,
       'Content-Type': 'application/json',
@@ -861,6 +1139,10 @@ test.describe('Full App & Auth/History Route Smoke Checks', () => {
 
     const delMissingRes = await fetch(`${baseUrl}/api/history/missing-id`, { method: 'DELETE', headers });
     assert.equal(delMissingRes.status, 404);
+
+    const badIdRes = await fetch(`${baseUrl}/api/history/bad$id!`, { headers });
+    assert.equal(badIdRes.status, 400);
+    assert.equal((await badIdRes.json()).code, 'INVALID_REPORT_ID');
   });
 
   test('supports X-Request-Id tracing, p95 metrics, pagination, idempotency keys, and HttpOnly cookie auth', async () => {
@@ -882,12 +1164,11 @@ test.describe('Full App & Auth/History Route Smoke Checks', () => {
     assert.ok(healthData.metrics && typeof healthData.metrics.latency === 'object');
 
     // Cookie auth works on /api/auth/me and /api/auth/logout clears cookie
-    const jwt = require('jsonwebtoken');
-    const token = jwt.sign(
-      { id: 'user-1', email: 'clinician@medverify.test', name: 'Dr. Test' },
-      process.env.JWT_SECRET,
-      { algorithm: 'HS256', expiresIn: '1h' }
-    );
+    const token = issueTestJwt(mockPrismaRef.session._store, {
+      id: 'user-1',
+      email: 'clinician@medverify.test',
+      name: 'Dr. Test',
+    });
     const cookieRes = await fetch(`${baseUrl}/api/auth/me`, {
       headers: { Cookie: `mv_token=${encodeURIComponent(token)}` },
     });
@@ -948,8 +1229,11 @@ test.describe('Full App & Auth/History Route Smoke Checks', () => {
     assert.notEqual(outTrace, inboundTrace); // fresh spanId per hop
 
     // RBAC: regular USER gets 403, ADMIN gets 200
-    const jwt = require('jsonwebtoken');
-    const userToken = jwt.sign({ id: 'user-1', email: 'clinician@medverify.test', name: 'Dr. Test' }, process.env.JWT_SECRET, { algorithm: 'HS256', expiresIn: '1h' });
+    const userToken = issueTestJwt(mockPrismaRef.session._store, {
+      id: 'user-1',
+      email: 'clinician@medverify.test',
+      name: 'Dr. Test',
+    });
     const denyRes = await fetch(`${baseUrl}/api/admin/metrics`, { headers: { Authorization: `Bearer ${userToken}` } });
     assert.equal(denyRes.status, 403);
 
@@ -981,9 +1265,16 @@ test.describe('Full App & Auth/History Route Smoke Checks', () => {
   });
 
   test('enforces /api/verify/async auth, ownership, quota, max claim length, protects active jobs during pruning, and keeps login error uniform', async () => {
-    const jwt = require('jsonwebtoken');
-    const ownerToken = jwt.sign({ id: 'user-1', email: 'clinician@medverify.test', name: 'Dr. Test' }, process.env.JWT_SECRET, { algorithm: 'HS256', expiresIn: '1h' });
-    const otherToken = jwt.sign({ id: 'user-2', email: 'other@medverify.test', name: 'Other' }, process.env.JWT_SECRET, { algorithm: 'HS256', expiresIn: '1h' });
+    const ownerToken = issueTestJwt(mockPrismaRef.session._store, {
+      id: 'user-1',
+      email: 'clinician@medverify.test',
+      name: 'Dr. Test',
+    });
+    const otherToken = issueTestJwt(mockPrismaRef.session._store, {
+      id: 'user-2',
+      email: 'other@medverify.test',
+      name: 'Other',
+    });
 
     // 1. /api/verify/async requires auth and rejects oversized claims (> 5000 chars)
     const unauthAsync = await fetch(`${baseUrl}/api/verify/async`, {
@@ -1012,8 +1303,16 @@ test.describe('Full App & Auth/History Route Smoke Checks', () => {
     const { jobId } = await enqueueRes.json();
     const otherJobRes = await fetch(`${baseUrl}/api/jobs/${jobId}`, { headers: { Authorization: `Bearer ${otherToken}` } });
     assert.equal(otherJobRes.status, 404);
-    const ownJobRes = await fetch(`${baseUrl}/api/jobs/${jobId}`, { headers: { Authorization: `Bearer ${ownerToken}` } });
-    assert.equal(ownJobRes.status, 200);
+    let ownJobData = null;
+    for (let i = 0; i < 40; i++) {
+      const ownJobRes = await fetch(`${baseUrl}/api/jobs/${jobId}`, { headers: { Authorization: `Bearer ${ownerToken}` } });
+      assert.equal(ownJobRes.status, 200);
+      ownJobData = await ownJobRes.json();
+      if (ownJobData.job?.status === 'completed' || ownJobData.job?.status === 'failed') break;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.equal(ownJobData.job.status, 'completed');
+    assert.ok(ownJobData.job.result?.sources, 'verify/async job result must include sources');
 
     // 2. JobQueue._prune() never evicts queued/running jobs when full
     const { JobQueue } = require('../utils/jobQueue');
@@ -1128,7 +1427,10 @@ test.describe('Full App & Auth/History Route Smoke Checks', () => {
         body: JSON.stringify({ email: 'clinician@medverify.test', password: 'ClinicianPass!2026' }),
       });
       assert.equal(loginRes.status, 200);
-      const { token } = await loginRes.json();
+      const loginBody = await loginRes.json();
+      assert.equal(loginBody.token, undefined, 'login must not return raw JWT in JSON body');
+      const token = extractCookieToken(loginRes);
+      assert.ok(token, 'login must set HttpOnly mv_token cookie');
       const authHeaders = { Authorization: `Bearer ${token}` };
 
       const sessionsRes = await fetch(`${baseUrl}/api/auth/sessions`, { headers: authHeaders });
@@ -1140,12 +1442,20 @@ test.describe('Full App & Auth/History Route Smoke Checks', () => {
       const revokeRes = await fetch(`${baseUrl}/api/auth/sessions/${currentSession.id}`, { method: 'DELETE', headers: authHeaders });
       assert.equal(revokeRes.status, 200);
 
+      // M8: /auth/sessions/:sessionId normalizes to a single telemetry bucket
+      const metricsHealth = await (await fetch(`${baseUrl}/health`)).json();
+      assert.ok(metricsHealth.metrics.latency['DELETE /api/auth/sessions/:sessionId']?.count >= 1);
+      assert.equal(metricsHealth.metrics.latency[`DELETE /api/auth/sessions/${currentSession.id}`], undefined);
+
       const meAfterRevoke = await fetch(`${baseUrl}/api/auth/me`, { headers: authHeaders });
       assert.equal(meAfterRevoke.status, 401, 'Revoked session JWT must be rejected immediately');
 
       // 4. GET /api/history/:id permalink
-      const jwt = require('jsonwebtoken');
-      const permToken = jwt.sign({ id: 'user-1', email: 'clinician@medverify.test', name: 'Dr. Test' }, process.env.JWT_SECRET, { algorithm: 'HS256', expiresIn: '1h' });
+      const permToken = issueTestJwt(mockPrismaRef.session._store, {
+        id: 'user-1',
+        email: 'clinician@medverify.test',
+        name: 'Dr. Test',
+      });
       const createdSave = await (await fetch(`${baseUrl}/api/history`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${permToken}`, 'Content-Type': 'application/json' },
@@ -1156,6 +1466,25 @@ test.describe('Full App & Auth/History Route Smoke Checks', () => {
       assert.equal((await permRes.json()).report.id, createdSave.report.id);
       const permMissing = await fetch(`${baseUrl}/api/history/nonexistent-id`, { headers: { Authorization: `Bearer ${permToken}` } });
       assert.equal(permMissing.status, 404);
+
+      // M6: 24h point award cap stops farming after 10 awards
+      const priorRows = prisma.auditLog._rows.slice();
+      for (let i = 0; i < 10; i++) {
+        prisma.auditLog._rows.push({
+          id: `cap-seed-${i}`,
+          userId: 'user-1',
+          action: 'history.save',
+          createdAt: new Date(),
+          metadata: { pointsAwarded: 15 },
+        });
+      }
+      const cappedSave = await (await fetch(`${baseUrl}/api/history`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${permToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ report: { claim: 'Unique capped claim number eleven', verdict: { verdict: 'TRUE', confidence: 80 }, sources: [] } }),
+      })).json();
+      assert.equal(cappedSave.pointsAwarded, 0, 'Point award must be capped at 10 awards per 24h');
+      prisma.auditLog._rows = priorRows;
     } finally {
       prisma.user.findUnique = origFindUnique;
     }
@@ -1174,9 +1503,12 @@ test.describe('Full App & Auth/History Route Smoke Checks', () => {
   });
 
   test('PATCH /api/auth/profile updates name/cartoon avatar/WebP data URI and rejects unsafe picture inputs', async () => {
-    const jwt = require('jsonwebtoken');
     const authHeaders = {
-      Authorization: `Bearer ${jwt.sign({ id: 'user-1', email: 'clinician@medverify.test', name: 'Dr. Test' }, process.env.JWT_SECRET, { algorithm: 'HS256', expiresIn: '1h' })}`,
+      Authorization: `Bearer ${issueTestJwt(mockPrismaRef.session._store, {
+        id: 'user-1',
+        email: 'clinician@medverify.test',
+        name: 'Dr. Test',
+      })}`,
       'Content-Type': 'application/json',
     };
 
@@ -1297,5 +1629,570 @@ test.describe('Full App & Auth/History Route Smoke Checks', () => {
       prisma.user.findUnique = origFindUnique;
       prisma.session.create = origSessionCreate;
     }
+  });
+
+  test('H4 & M9: Google link clears passwordHash on unverified account and cleanupExpiredSessions deletes stale rows', async () => {
+    const { prisma } = require('../prisma/client');
+    const { cleanupExpiredSessions } = require('../routes/auth');
+    const origFindUnique = prisma.user.findUnique;
+    const origUpdate = prisma.user.update;
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevMockAuth = process.env.ALLOW_MOCK_AUTH;
+    let capturedUpdateData = null;
+
+    prisma.user.findUnique = async ({ where }) =>
+      where?.email === 'victim@medverify.test'
+        ? {
+            id: 'user-unverified',
+            name: 'Pre-Registered',
+            email: 'victim@medverify.test',
+            passwordHash: 'attacker-hash',
+            googleId: null,
+            emailVerified: false,
+            points: 0,
+            picture: null,
+          }
+        : origFindUnique({ where });
+    prisma.user.update = async ({ where, data }) => {
+      capturedUpdateData = data;
+      return {
+        id: where.id,
+        name: 'Real Owner',
+        email: 'victim@medverify.test',
+        googleId: data.googleId,
+        emailVerified: data.emailVerified,
+        passwordHash: data.passwordHash,
+        points: 0,
+        picture: null,
+      };
+    };
+
+    process.env.NODE_ENV = 'development';
+    process.env.ALLOW_MOCK_AUTH = 'true';
+    try {
+      const linkRes = await fetch(`${baseUrl}/api/auth/google`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mockProfile: {
+            id: 'google-sub-real',
+            email: 'victim@medverify.test',
+            name: 'Real Owner',
+            picture: 'https://evil.example/untrusted.png',
+          },
+        }),
+      });
+      assert.equal(linkRes.status, 200);
+      const linkBody = await linkRes.json();
+      assert.equal(linkBody.token, undefined, 'Google auth must not return raw JWT in JSON body');
+      assert.ok(extractCookieToken(linkRes), 'Google auth must set HttpOnly mv_token cookie');
+      assert.equal(capturedUpdateData?.passwordHash, null, 'Linking Google to unverified account must clear passwordHash');
+    } finally {
+      process.env.NODE_ENV = prevNodeEnv;
+      if (prevMockAuth === undefined) delete process.env.ALLOW_MOCK_AUTH;
+      else process.env.ALLOW_MOCK_AUTH = prevMockAuth;
+      prisma.user.findUnique = origFindUnique;
+      prisma.user.update = origUpdate;
+    }
+
+    // M9: cleanupExpiredSessions removes expired and >24h-revoked sessions while keeping active ones
+    const oldExpiredId = 'sess-expired-1';
+    const oldRevokedId = 'sess-revoked-1';
+    const activeId = 'sess-active-1';
+    prisma.session._store.set(oldExpiredId, {
+      id: oldExpiredId,
+      userId: 'user-1',
+      expiresAt: new Date(Date.now() - 10_000),
+      revokedAt: null,
+    });
+    prisma.session._store.set(oldRevokedId, {
+      id: oldRevokedId,
+      userId: 'user-1',
+      expiresAt: new Date(Date.now() + 3600_000),
+      revokedAt: new Date(Date.now() - 25 * 3600_000),
+    });
+    prisma.session._store.set(activeId, {
+      id: activeId,
+      userId: 'user-1',
+      expiresAt: new Date(Date.now() + 3600_000),
+      revokedAt: null,
+    });
+    const removed = await cleanupExpiredSessions();
+    assert.ok(removed >= 2);
+    assert.equal(prisma.session._store.has(oldExpiredId), false);
+    assert.equal(prisma.session._store.has(oldRevokedId), false);
+    assert.equal(prisma.session._store.has(activeId), true);
+  });
+
+  test('DPDP rights: GET /api/auth/export, DELETE /api/auth/account, and /api catalog', async () => {
+    const { prisma } = require('../prisma/client');
+    const apiData = await (await fetch(`${baseUrl}/api`)).json();
+    assert.equal(apiData.endpoints.auth.export, 'GET /api/auth/export');
+    assert.equal(apiData.endpoints.auth.deleteAccount, 'DELETE /api/auth/account');
+
+    const token = issueTestJwt(mockPrismaRef.session._store, {
+      id: 'user-1',
+      email: 'clinician@medverify.test',
+      name: 'Dr. Test',
+    });
+    const authHeaders = {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    };
+
+    // Unauthenticated export/delete must be rejected
+    assert.equal((await fetch(`${baseUrl}/api/auth/export`)).status, 401);
+    assert.equal((await fetch(`${baseUrl}/api/auth/account`, { method: 'DELETE' })).status, 401);
+
+    // Export returns safe fields only + attachment header
+    const exportRes = await fetch(`${baseUrl}/api/auth/export`, { headers: authHeaders });
+    assert.equal(exportRes.status, 200);
+    assert.ok((exportRes.headers.get('content-disposition') || '').includes('medverify-data-export.json'));
+    const exported = await exportRes.json();
+    assert.equal(exported.success, true);
+    assert.equal(exported.user.email, 'clinician@medverify.test');
+    assert.equal(exported.user.passwordHash, undefined);
+    assert.equal(exported.user.googleId, undefined);
+    assert.ok(Array.isArray(exported.savedReports));
+    assert.ok(Array.isArray(exported.sessions));
+
+    // Delete account requires explicit confirm: 'DELETE'
+    const noConfirmRes = await fetch(`${baseUrl}/api/auth/account`, {
+      method: 'DELETE',
+      headers: authHeaders,
+      body: JSON.stringify({ confirm: 'yes' }),
+    });
+    assert.equal(noConfirmRes.status, 400);
+    assert.equal((await noConfirmRes.json()).code, 'CONFIRMATION_REQUIRED');
+
+    // Valid deletion clears cookie, cascades mock rows, and writes anonymized audit entry
+    prisma.otp._store.set('clinician@medverify.test', {
+      id: 'otp-del-1',
+      email: 'clinician@medverify.test',
+      otp: 'hash',
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+    const beforeAuditLen = prisma.auditLog._rows.length;
+    const delRes = await fetch(`${baseUrl}/api/auth/account`, {
+      method: 'DELETE',
+      headers: authHeaders,
+      body: JSON.stringify({ confirm: 'DELETE' }),
+    });
+    assert.equal(delRes.status, 200);
+    assert.ok((delRes.headers.get('set-cookie') || '').includes('Max-Age=0'));
+    assert.equal(prisma.otp._store.has('clinician@medverify.test'), false);
+    await new Promise((r) => setTimeout(r, 30));
+    const delAudit = prisma.auditLog._rows.slice(beforeAuditLen).find((r) => r.action === 'auth.account_delete');
+    assert.ok(delAudit, 'Expected anonymized auth.account_delete audit record');
+    assert.equal(delAudit.userId, null);
+    assert.equal(delAudit.resourceId, null);
+    assert.ok(!JSON.stringify(delAudit.metadata || {}).includes('clinician@medverify.test'));
+  });
+
+  test('fieldCrypto: AES-256-GCM encrypts History at rest, rotates keys, and decrypts reads/export', async () => {
+    const fieldCrypto = require('../utils/fieldCrypto');
+    const { prisma } = require('../prisma/client');
+    const key1 = crypto.randomBytes(32).toString('hex');
+    const key2 = crypto.randomBytes(32).toString('base64');
+    const prevKey = process.env.DATA_ENCRYPTION_KEY;
+    const prevOldKey = process.env.DATA_ENCRYPTION_KEY_PREVIOUS;
+
+    try {
+      // Disabled when unset
+      delete process.env.DATA_ENCRYPTION_KEY;
+      delete process.env.DATA_ENCRYPTION_KEY_PREVIOUS;
+      assert.equal(fieldCrypto.isFieldEncryptionEnabled(), false);
+      assert.equal(fieldCrypto.encryptString('plain'), 'plain');
+
+      // Encrypt with key1 (hex)
+      process.env.DATA_ENCRYPTION_KEY = key1;
+      assert.equal(fieldCrypto.isFieldEncryptionEnabled(), true);
+      const ct = fieldCrypto.encryptString('Metformin claim');
+      assert.ok(ct.startsWith('enc:v1:'));
+      assert.ok(!ct.includes('Metformin'));
+      assert.equal(fieldCrypto.decryptString(ct), 'Metformin claim');
+      // Legacy plaintext passes through untouched
+      assert.equal(fieldCrypto.decryptString('legacy plain claim'), 'legacy plain claim');
+
+      // Invalid key throws loudly
+      process.env.DATA_ENCRYPTION_KEY = 'too-short';
+      assert.throws(() => fieldCrypto.isFieldEncryptionEnabled());
+
+      // Key rotation: encrypt with key1, decrypt with key2 active + key1 previous
+      process.env.DATA_ENCRYPTION_KEY = key2;
+      process.env.DATA_ENCRYPTION_KEY_PREVIOUS = key1;
+      assert.equal(fieldCrypto.decryptString(ct), 'Metformin claim');
+      const jsonEnv = fieldCrypto.encryptJson({ verdict: 'TRUE', confidence: 90 });
+      assert.equal(jsonEnv._enc, 'v1');
+      assert.deepEqual(fieldCrypto.decryptJson(jsonEnv), { verdict: 'TRUE', confidence: 90 });
+
+      // Wrong key fails safely without throwing or leaking ciphertext
+      process.env.DATA_ENCRYPTION_KEY = crypto.randomBytes(32).toString('hex');
+      delete process.env.DATA_ENCRYPTION_KEY_PREVIOUS;
+      const origErr = console.error;
+      console.error = () => {};
+      try {
+        assert.equal(fieldCrypto.decryptString(ct), '[Encrypted data unavailable]');
+      } finally {
+        console.error = origErr;
+      }
+
+      // End-to-end POST /api/history -> raw DB stores ciphertext, GET /history & /auth/export return plaintext, dup-check awards 0
+      process.env.DATA_ENCRYPTION_KEY = key2;
+      delete process.env.DATA_ENCRYPTION_KEY_PREVIOUS;
+      const token = issueTestJwt(mockPrismaRef.session._store, {
+        id: 'user-1',
+        email: 'clinician@medverify.test',
+        name: 'Dr. Test',
+      });
+      const authHeaders = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+      const uniqueClaim = 'Encrypted storage protects saved health questions';
+      const save1 = await (await fetch(`${baseUrl}/api/history`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ report: { claim: uniqueClaim, verdict: { verdict: 'TRUE', confidence: 88 }, synthesis: 'Sensitive synthesis note', sources: { pubmed: [{ title: 'P1' }] } } }),
+      })).json();
+      assert.equal(save1.success, true);
+      assert.equal(save1.report.claim, uniqueClaim);
+      assert.equal(save1.report.synthesis, 'Sensitive synthesis note');
+
+      // Underlying stored row must be encrypted
+      const rawStored = mockHistoryItems.find((h) => h.id === save1.report.id);
+      assert.ok(rawStored.claim.startsWith('enc:v1:'));
+      assert.ok(rawStored.synthesis.startsWith('enc:v1:'));
+      assert.equal(rawStored.verdict._enc, 'v1');
+      assert.equal(rawStored.sources._enc, 'v1');
+      assert.ok(!rawStored.claim.includes(uniqueClaim));
+
+      // Duplicate encrypted claim still detected (0 points awarded)
+      const save2 = await (await fetch(`${baseUrl}/api/history`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ report: { claim: uniqueClaim, verdict: { verdict: 'TRUE', confidence: 88 }, sources: {} } }),
+      })).json();
+      assert.equal(save2.pointsAwarded, 0);
+
+      // GET /api/history & GET /api/auth/export return decrypted plaintext
+      const getHist = await (await fetch(`${baseUrl}/api/history/${save1.report.id}`, { headers: authHeaders })).json();
+      assert.equal(getHist.report.claim, uniqueClaim);
+      assert.deepEqual(getHist.report.sources, { pubmed: [{ title: 'P1' }] });
+
+      const exported = await (await fetch(`${baseUrl}/api/auth/export`, { headers: authHeaders })).json();
+      const expItem = exported.savedReports.find((r) => r.id === save1.report.id);
+      assert.equal(expItem.claim, uniqueClaim);
+      assert.equal(expItem.synthesis, 'Sensitive synthesis note');
+      assert.ok(prisma.auditLog._rows.length >= 1);
+    } finally {
+      if (prevKey === undefined) delete process.env.DATA_ENCRYPTION_KEY;
+      else process.env.DATA_ENCRYPTION_KEY = prevKey;
+      if (prevOldKey === undefined) delete process.env.DATA_ENCRYPTION_KEY_PREVIOUS;
+      else process.env.DATA_ENCRYPTION_KEY_PREVIOUS = prevOldKey;
+    }
+  });
+
+  test('Turnstile middleware: pass-through when unset, fail-closed on missing/invalid/action/hostname mismatch', async () => {
+    const { createTurnstileMiddleware, isTurnstileConfigured } = require('../middleware/turnstile');
+    const prevSecret = process.env.TURNSTILE_SECRET;
+    const prevHosts = process.env.TURNSTILE_HOSTNAMES;
+
+    function runMw(mw, req) {
+      return new Promise((resolve) => {
+        const res = {
+          statusCode: 200,
+          body: null,
+          status(code) { this.statusCode = code; return this; },
+          json(payload) { this.body = payload; resolve({ nextCalled: false, res: this }); return this; },
+        };
+        Promise.resolve(mw(req, res, () => resolve({ nextCalled: true, res }))).catch((err) => resolve({ err }));
+      });
+    }
+
+    try {
+      delete process.env.TURNSTILE_SECRET;
+      delete process.env.TURNSTILE_HOSTNAMES;
+      assert.equal(isTurnstileConfigured(), false);
+      const passRes = await runMw(createTurnstileMiddleware('verify'), { body: {}, headers: {} });
+      assert.equal(passRes.nextCalled, true);
+
+      process.env.TURNSTILE_SECRET = 'test-secret-value';
+      process.env.TURNSTILE_HOSTNAMES = 'app.medverify.in';
+      assert.equal(isTurnstileConfigured(), true);
+
+      // Missing token -> 403
+      const missingRes = await runMw(createTurnstileMiddleware('verify'), { body: {}, headers: {} });
+      assert.equal(missingRes.nextCalled, false);
+      assert.equal(missingRes.res.statusCode, 403);
+      assert.equal(missingRes.res.body.code, 'TURNSTILE_FAILED');
+
+      // Empty/wildcard allowlist -> 403 fail closed
+      process.env.TURNSTILE_HOSTNAMES = '*.medverify.in';
+      const wildcardRes = await runMw(
+        createTurnstileMiddleware('verify', {
+          fetchImpl: async () => ({ ok: true, json: async () => ({ success: true, action: 'verify', hostname: 'app.medverify.in' }) }),
+        }),
+        { body: { 'cf-turnstile-response': 'tok' }, headers: {}, ip: '1.2.3.4' }
+      );
+      assert.equal(wildcardRes.res.statusCode, 403);
+
+      // Valid allowlist, wrong action -> 403
+      process.env.TURNSTILE_HOSTNAMES = 'app.medverify.in';
+      const badAction = await runMw(
+        createTurnstileMiddleware('verify', {
+          fetchImpl: async () => ({ ok: true, json: async () => ({ success: true, action: 'generic_chat', hostname: 'app.medverify.in' }) }),
+        }),
+        { body: { 'cf-turnstile-response': 'tok' }, headers: {}, ip: '1.2.3.4' }
+      );
+      assert.equal(badAction.res.statusCode, 403);
+
+      // Valid allowlist, wrong hostname -> 403
+      const badHost = await runMw(
+        createTurnstileMiddleware('verify', {
+          fetchImpl: async () => ({ ok: true, json: async () => ({ success: true, action: 'verify', hostname: 'evil.example' }) }),
+        }),
+        { body: { 'cf-turnstile-response': 'tok' }, headers: {}, ip: '1.2.3.4' }
+      );
+      assert.equal(badHost.res.statusCode, 403);
+
+      // Network failure -> 403 fail closed
+      const netErr = await runMw(
+        createTurnstileMiddleware('verify', {
+          fetchImpl: async () => { throw new Error('network down'); },
+        }),
+        { body: { 'cf-turnstile-response': 'tok' }, headers: {}, ip: '1.2.3.4' }
+      );
+      assert.equal(netErr.res.statusCode, 403);
+
+      // Matching success + action + hostname -> next()
+      const okRes = await runMw(
+        createTurnstileMiddleware('verify', {
+          fetchImpl: async () => ({ ok: true, json: async () => ({ success: true, action: 'verify', hostname: 'app.medverify.in' }) }),
+        }),
+        { body: { 'cf-turnstile-response': 'valid-tok' }, headers: {}, ip: '1.2.3.4' }
+      );
+      assert.equal(okRes.nextCalled, true);
+    } finally {
+      if (prevSecret === undefined) delete process.env.TURNSTILE_SECRET;
+      else process.env.TURNSTILE_SECRET = prevSecret;
+      if (prevHosts === undefined) delete process.env.TURNSTILE_HOSTNAMES;
+      else process.env.TURNSTILE_HOSTNAMES = prevHosts;
+    }
+  });
+
+  test('OriginVerify middleware: skips /health, fails closed on missing/wrong header when configured', () => {
+    const { originVerifyMiddleware, isOriginVerifyConfigured } = require('../middleware/originVerify');
+    const prev = process.env.ORIGIN_VERIFY_SECRET;
+
+    function runSync(req) {
+      let nextCalled = false;
+      const res = {
+        statusCode: 200,
+        body: null,
+        status(code) { this.statusCode = code; return this; },
+        json(payload) { this.body = payload; return this; },
+      };
+      originVerifyMiddleware(req, res, () => { nextCalled = true; });
+      return { nextCalled, res };
+    }
+
+    try {
+      delete process.env.ORIGIN_VERIFY_SECRET;
+      assert.equal(isOriginVerifyConfigured(), false);
+      assert.equal(runSync({ path: '/api/verify', headers: {} }).nextCalled, true);
+
+      process.env.ORIGIN_VERIFY_SECRET = 'shared-edge-secret-123';
+      assert.equal(isOriginVerifyConfigured(), true);
+      assert.equal(runSync({ path: '/health', headers: {} }).nextCalled, true);
+
+      const missing = runSync({ path: '/api/verify', headers: {} });
+      assert.equal(missing.nextCalled, false);
+      assert.equal(missing.res.statusCode, 403);
+      assert.equal(missing.res.body.code, 'ORIGIN_VERIFY_FAILED');
+
+      const wrong = runSync({ path: '/api/verify', headers: { 'x-origin-verify': 'wrong' } });
+      assert.equal(wrong.nextCalled, false);
+      assert.equal(wrong.res.statusCode, 403);
+
+      const dup = runSync({ path: '/api/verify', headers: { 'x-origin-verify': ['shared-edge-secret-123', 'extra'] } });
+      assert.equal(dup.nextCalled, false);
+      assert.equal(dup.res.statusCode, 403);
+
+      const good = runSync({ path: '/api/verify', headers: { 'x-origin-verify': 'shared-edge-secret-123' } });
+      assert.equal(good.nextCalled, true);
+    } finally {
+      if (prev === undefined) delete process.env.ORIGIN_VERIFY_SECRET;
+      else process.env.ORIGIN_VERIFY_SECRET = prev;
+    }
+  });
+
+  test('TrustProxy validation: allows 0..5, warns and defaults/clamps invalid or extreme values', () => {
+    const { resolveTrustProxyHops } = require('../utils/trustProxy');
+    const warnings = [];
+    const logger = { warn: (msg) => warnings.push(msg) };
+
+    assert.deepEqual(resolveTrustProxyHops(undefined, { logger }), { hops: 1, valid: true, warning: null });
+    assert.deepEqual(resolveTrustProxyHops('0', { logger }), { hops: 0, valid: true, warning: null });
+    assert.deepEqual(resolveTrustProxyHops('2', { logger }), { hops: 2, valid: true, warning: null });
+    assert.deepEqual(resolveTrustProxyHops('3', { logger }), { hops: 3, valid: true, warning: null });
+    assert.equal(warnings.length, 0);
+
+    const clamped = resolveTrustProxyHops('9', { logger });
+    assert.equal(clamped.hops, 5);
+    assert.equal(clamped.valid, false);
+    assert.equal(resolveTrustProxyHops('-1', { logger }).hops, 1);
+    assert.equal(resolveTrustProxyHops('2.5', { logger }).hops, 1);
+    assert.equal(resolveTrustProxyHops('01', { logger }).hops, 1);
+    assert.equal(resolveTrustProxyHops('abc', { logger }).hops, 1);
+    assert.equal(warnings.length, 5);
+  });
+
+  test('RateLimitStore & SharedQuota: memory fallback + mocked Redis Lua atomic increment', async () => {
+    const { createRateLimitStore, createSharedQuota } = require('../utils/rateLimitStore');
+
+    // Memory fallback
+    const memStore = createRateLimitStore('test-mem', 1000);
+    const h1 = await memStore.increment('ip1');
+    const h2 = await memStore.increment('ip1');
+    assert.equal(h1.totalHits, 1);
+    assert.equal(h2.totalHits, 2);
+    await memStore.decrement('ip1');
+    assert.equal((await memStore.get('ip1')).totalHits, 1);
+    await memStore.resetKey('ip1');
+    assert.equal(await memStore.get('ip1'), undefined);
+
+    // Mocked Redis atomic increment
+    let calls = 0;
+    const mockRedis = {
+      async eval(_lua, _numKeys, key, windowMs) {
+        assert.ok(key.startsWith('mv:rl:test-redis:'));
+        assert.equal(windowMs, '5000');
+        calls += 1;
+        return [calls, 4800];
+      },
+      async del() { return 1; },
+    };
+    const redisStore = createRateLimitStore('test-redis', 5000, { clientOverride: mockRedis });
+    const r1 = await redisStore.increment('k1');
+    assert.equal(r1.totalHits, 1);
+    assert.ok(r1.resetTime instanceof Date);
+
+    // Shared quota helper
+    const quota = createSharedQuota('test-q', 2, 1000);
+    assert.equal((await quota.consume('u1')).allowed, true);
+    assert.equal((await quota.consume('u1')).allowed, true);
+    assert.equal((await quota.consume('u1')).allowed, false);
+  });
+
+  test('Key rotation script: dry-run default, rotates plaintext/previous key, flags unreadable safely', () => {
+    const crypto = require('crypto');
+    const { needsRotation, planHistoryRotation, parseCliArgs } = require('../scripts/rotate-encryption-key');
+    const { encryptString, encryptJson } = require('../utils/fieldCrypto');
+
+    assert.equal(parseCliArgs([]).dryRun, true);
+    assert.equal(parseCliArgs([]).apply, false);
+    assert.equal(parseCliArgs(['--apply', '--batch-size=25']).apply, true);
+    assert.equal(parseCliArgs(['--apply', '--batch-size=25']).batchSize, 25);
+
+    const oldKey = crypto.randomBytes(32).toString('hex');
+    const newKey = crypto.randomBytes(32).toString('hex');
+    const wrongKey = crypto.randomBytes(32).toString('hex');
+    const prevEnv = process.env.DATA_ENCRYPTION_KEY;
+    try {
+      process.env.DATA_ENCRYPTION_KEY = oldKey;
+      const oldClaim = encryptString('Old claim text');
+      const oldVerdict = encryptJson({ verdict: 'TRUE' });
+
+      process.env.DATA_ENCRYPTION_KEY = newKey;
+      const activeClaim = encryptString('Active claim text');
+      const activeVerdict = encryptJson({ verdict: 'FALSE' });
+
+      process.env.DATA_ENCRYPTION_KEY = wrongKey;
+      const badClaim = encryptString('Unknown key claim');
+
+      assert.equal(needsRotation('plaintext', { activeKey: newKey }), true);
+      assert.equal(needsRotation(oldClaim, { activeKey: newKey }), true);
+      assert.equal(needsRotation(activeClaim, { activeKey: newKey }), false);
+
+      const plainPlan = planHistoryRotation(
+        { id: 'h1', claim: 'Plain', synthesis: 'Syn', verdict: { a: 1 }, sources: {} },
+        { activeKey: newKey, previousKey: oldKey }
+      );
+      assert.equal(plainPlan.action, 'rotate');
+      assert.ok(plainPlan.data.claim.startsWith('enc:v1:'));
+      assert.equal(plainPlan.data.verdict._enc, 'v1');
+
+      const prevPlan = planHistoryRotation(
+        { id: 'h2', claim: oldClaim, verdict: oldVerdict },
+        { activeKey: newKey, previousKey: oldKey }
+      );
+      assert.equal(prevPlan.action, 'rotate');
+      assert.equal(needsRotation(prevPlan.data.claim, { activeKey: newKey }), false);
+
+      const skipPlan = planHistoryRotation(
+        { id: 'h3', claim: activeClaim, verdict: activeVerdict },
+        { activeKey: newKey, previousKey: oldKey }
+      );
+      assert.equal(skipPlan.action, 'skip');
+
+      const badPlan = planHistoryRotation(
+        { id: 'h4', claim: badClaim, verdict: activeVerdict },
+        { activeKey: newKey, previousKey: oldKey }
+      );
+      assert.equal(badPlan.action, 'unreadable');
+      assert.equal(badPlan.data, null);
+    } finally {
+      if (prevEnv === undefined) delete process.env.DATA_ENCRYPTION_KEY;
+      else process.env.DATA_ENCRYPTION_KEY = prevEnv;
+    }
+  });
+
+  test('multer@2 imageUpload: accepts valid PNG magic bytes and rejects spoofed MIME payload', async () => {
+    const express = require('express');
+    const http = require('http');
+    const { createImageUploadMiddleware } = require('../middleware/imageUpload');
+
+    const testApp = express();
+    testApp.post('/upload', createImageUploadMiddleware('Unsupported format'), (req, res) => {
+      res.json({ ok: true, mime: req.file?.mimetype, size: req.file?.size });
+    });
+    const server = http.createServer(testApp);
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+    try {
+      const validPng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]);
+      const goodForm = new FormData();
+      goodForm.append('image', new Blob([validPng], { type: 'image/png' }), 'test.png');
+      const goodRes = await fetch(`http://127.0.0.1:${port}/upload`, { method: 'POST', body: goodForm });
+      assert.equal(goodRes.status, 200);
+      assert.equal((await goodRes.json()).mime, 'image/png');
+
+      const fakePng = Buffer.from('not-really-a-png-file-content');
+      const badForm = new FormData();
+      badForm.append('image', new Blob([fakePng], { type: 'image/png' }), 'fake.png');
+      const badRes = await fetch(`http://127.0.0.1:${port}/upload`, { method: 'POST', body: badForm });
+      assert.equal(badRes.status, 400);
+      assert.equal((await badRes.json()).code, 'INVALID_FILE_FORMAT');
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  test('init-app-secrets helper: preserves existing JWT_SECRET and generates missing DEK/OVS safely', () => {
+    const { parseArgs, planAppSecretsUpdate } = require('../scripts/init-app-secrets');
+    assert.deepEqual(parseArgs(['--env=prod', '--region=ap-south-1']), {
+      envName: 'prod',
+      region: 'ap-south-1',
+      checkOnly: false,
+      includeOriginVerify: true,
+    });
+    const plan1 = planAppSecretsUpdate({ JWT_SECRET: 'existing-jwt-value' });
+    assert.equal(plan1.next.JWT_SECRET, 'existing-jwt-value');
+    assert.deepEqual(plan1.addedKeys, ['DATA_ENCRYPTION_KEY', 'ORIGIN_VERIFY_SECRET']);
+    assert.equal(plan1.summary.dekHex64, true);
+    assert.equal(plan1.summary.ovsHex64, true);
+
+    const plan2 = planAppSecretsUpdate(plan1.next);
+    assert.deepEqual(plan2.addedKeys, []);
+    assert.equal(plan2.next.DATA_ENCRYPTION_KEY, plan1.next.DATA_ENCRYPTION_KEY);
+    assert.equal(plan2.next.ORIGIN_VERIFY_SECRET, plan1.next.ORIGIN_VERIFY_SECRET);
   });
 });

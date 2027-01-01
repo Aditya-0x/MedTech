@@ -1,11 +1,11 @@
 const crypto = require('crypto');
 
 /**
- * ABDM Interoperability & FHIR R4 Formatter Service
+ * Experimental FHIR R4 DocumentBundle Helper Service
  *
- * Translates Med-Verify PRO claims, user attributes, and AI fact-check outcomes
- * into standard, valid HL7 FHIR R4 (Fast Healthcare Interoperability Resources)
- * Document Bundle packages compliant with India's Ayushman Bharat Digital Mission (ABDM) NRCeS specs.
+ * Unwired, experimental FHIR R4 DocumentBundle helper modeled after ABDM NRCeS structure
+ * (not ABDM/NHA-certified). Translates Med-Verify PRO claims, user attributes, and AI
+ * fact-check outcomes into HL7 FHIR R4 Document Bundle JSON objects.
  */
 class FHIRFormatter {
   /**

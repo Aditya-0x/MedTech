@@ -291,3 +291,23 @@ input:autofill {
     animation: none;
   }
 }
+
+/* Keep attached-photo remove button visible & thumb-friendly on all touch phones/tablets (including iPads >= 640px) */
+.photo-remove-btn {
+  width: 1.75rem;
+  height: 1.75rem;
+  opacity: 1;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .photo-remove-btn {
+    width: 1.5rem;
+    height: 1.5rem;
+    opacity: 0;
+  }
+
+  .group:hover .photo-remove-btn,
+  .photo-remove-btn:focus-visible {
+    opacity: 1;
+  }
+}

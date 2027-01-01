@@ -8,6 +8,7 @@ import LoginModal from './components/LoginModal';
 import ProfileModal from './components/ProfileModal';
 import CommandPalette from './components/CommandPalette';
 import OnboardingTour, { TOUR_STORAGE_KEY } from './components/OnboardingTour';
+import TurnstileWidget, { isTurnstileEnabled } from './components/TurnstileWidget';
 import Dashboard from './components/Dashboard';
 import GenericFinder from './components/GenericFinder';
 import Contact from './components/Contact';
@@ -179,6 +180,8 @@ export default function App() {
   const [sidebarExpanded, setSidebarExpanded] = useState(false);
   const [exploreIndex, setExploreIndex] = useState(-1);
   const [suggestedClaim, setSuggestedClaim] = useState('');
+  const [verifyTurnstileToken, setVerifyTurnstileToken] = useState('');
+  const [verifyTurnstileResetKey, setVerifyTurnstileResetKey] = useState(0);
   const [truMedsStage, setTruMedsStage] = useState('hero');
   const [truMedsResetKey, setTruMedsResetKey] = useState(0);
   const [historyRefreshKey, setHistoryRefreshKey] = useState(0);
@@ -398,7 +401,7 @@ export default function App() {
     }
   };
 
-  const handleVerifySubmit = async ({ text, file, previewUrl }) => {
+  const handleVerifySubmit = async ({ text, file, previewUrl, imageConsent }) => {
     if (!file && !text) return;
 
     if (verifyAbortRef.current) {
@@ -433,16 +436,26 @@ export default function App() {
     if (isFileUpload) {
       const formData = new FormData();
       formData.append('image', file);
+      formData.append('imageConsent', imageConsent ? 'true' : 'false');
       if (text) formData.append('claim', text);
+      if (isTurnstileEnabled && verifyTurnstileToken) {
+        formData.append('cf-turnstile-response', verifyTurnstileToken);
+      }
       bodyPayload = formData;
     } else {
-      bodyPayload = JSON.stringify({ claim: text });
+      bodyPayload = JSON.stringify({
+        claim: text,
+        ...(isTurnstileEnabled && verifyTurnstileToken
+          ? { 'cf-turnstile-response': verifyTurnstileToken }
+          : {}),
+      });
       headers = { 'Content-Type': 'application/json' };
     }
 
     try {
       const response = await fetch(`${API_BASE}/verify`, {
         method: 'POST',
+        credentials: 'include',
         body: bodyPayload,
         headers,
         signal: controller.signal,
@@ -468,6 +481,10 @@ export default function App() {
       setTurns((prev) =>
         prev.map((t) => (t.id === turnId ? { ...t, isLoading: false, error: msg } : t))
       );
+    } finally {
+      if (isTurnstileEnabled) {
+        setVerifyTurnstileResetKey((k) => k + 1);
+      }
     }
   };
 
@@ -671,6 +688,17 @@ export default function App() {
                         isLoading={isAnyClaimLoading}
                         suggestedClaim={suggestedClaim}
                         draftKey="claims"
+                        afterSlot={
+                          isTurnstileEnabled ? (
+                            <TurnstileWidget
+                              action="verify"
+                              resetKey={verifyTurnstileResetKey}
+                              onToken={setVerifyTurnstileToken}
+                              theme={theme}
+                              className="mt-3"
+                            />
+                          ) : null
+                        }
                       />
 
                       <div className="mt-4 flex items-center justify-center gap-2" role="group" aria-label="Workspace mode">
@@ -741,6 +769,17 @@ export default function App() {
                         suggestedClaim={suggestedClaim}
                         placeholder="Ask a follow-up or upload..."
                         ctaLabel="Verify"
+                        afterSlot={
+                          isTurnstileEnabled ? (
+                            <TurnstileWidget
+                              action="verify"
+                              resetKey={verifyTurnstileResetKey}
+                              onToken={setVerifyTurnstileToken}
+                              theme={theme}
+                              className="mt-2"
+                            />
+                          ) : null
+                        }
                       />
                     </DockedPromptShell>
                   </>
@@ -778,7 +817,6 @@ export default function App() {
         onClose={() => setIsLoginModalOpen(false)}
         onLoginSuccess={handleLoginSuccess}
         theme={theme}
-        onToggleTheme={toggleTheme}
       />
 
       <CommandPalette
@@ -807,6 +845,7 @@ export default function App() {
         user={user}
         onClose={() => setIsProfileModalOpen(false)}
         onProfileUpdated={(updatedUser) => setUser(updatedUser)}
+        onAccountDeleted={handleLogout}
       />
 
       <OnboardingTour

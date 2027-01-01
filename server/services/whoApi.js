@@ -1,6 +1,11 @@
 const axios = require('axios');
+const { TtlCache } = require('../utils/ttlCache');
 
 const WHO_BASE = 'https://ghoapi.azureedge.net/api';
+const indicatorInfoCache = new TtlCache({
+  defaultTtlMs: 24 * 60 * 60 * 1000,
+  maxEntries: 200,
+});
 
 // Verified WHO Global Health Observatory (GHO) indicator codes mapped to clinical keywords
 const KEYWORD_INDICATOR_MAP = {
@@ -77,6 +82,14 @@ const KEYWORD_INDICATOR_MAP = {
   'mortality': ['NCDMORT3070', 'WHOSIS_000001'],
   'life expectancy': ['WHOSIS_000001', 'WHOSIS_000002'],
 
+  // COVID-19 & Coronavirus
+  // Note: WHO GHO OData API does not host general-population COVID-19 case/death series;
+  // map to global life expectancy and premature NCD/chronic respiratory mortality context.
+  'covid': ['WHOSIS_000001', 'NCDMORT3070'],
+  'covid-19': ['WHOSIS_000001', 'NCDMORT3070'],
+  'coronavirus': ['WHOSIS_000001', 'NCDMORT3070'],
+  'sars-cov-2': ['WHOSIS_000001', 'NCDMORT3070'],
+
   // Chronic Respiratory (covered by NCD premature mortality indicator)
   'copd': ['NCDMORT3070'],
   'chronic respiratory': ['NCDMORT3070'],
@@ -91,7 +104,7 @@ function escapeRegExp(str) {
  */
 function extractIndicators(claimText) {
   if (!claimText || typeof claimText !== 'string') {
-    return ['WHOSIS_000001', 'NCD_BMI_30A'];
+    return [];
   }
 
   const lower = claimText.toLowerCase();
@@ -108,12 +121,6 @@ function extractIndicators(claimText) {
     }
   }
 
-  // Default indicators if no specific WHO domain keyword matched
-  if (indicators.size === 0) {
-    indicators.add('WHOSIS_000001'); // Life expectancy at birth
-    indicators.add('NCD_BMI_30A');   // Obesity prevalence
-  }
-
   return [...indicators].slice(0, 4);
 }
 
@@ -121,14 +128,20 @@ function extractIndicators(claimText) {
  * Fetch WHO GHO data for a specific indicator (latest global values).
  * Returns [] on 404 (not found), and rethrows transient/network/5xx errors.
  */
-async function fetchIndicatorData(indicatorCode) {
+async function fetchIndicatorData(indicatorCode, options = {}) {
+  const { signal } = options || {};
+  const requestConfig = {
+    timeout: 8000,
+    ...(signal ? { signal } : {}),
+  };
+
   try {
     const url = `${WHO_BASE}/${indicatorCode}?$filter=SpatialDim eq 'GLOBAL' or SpatialDim eq null&$top=5&$orderby=TimeDim desc`;
-    const response = await axios.get(url, { timeout: 8000 });
+    const response = await axios.get(url, requestConfig);
     const data = response.data?.value || [];
 
     if (data.length === 0) {
-      const fallback = await axios.get(`${WHO_BASE}/${indicatorCode}?$top=3&$orderby=TimeDim desc`, { timeout: 8000 });
+      const fallback = await axios.get(`${WHO_BASE}/${indicatorCode}?$top=3&$orderby=TimeDim desc`, requestConfig);
       return fallback.data?.value || [];
     }
     return data;
@@ -141,32 +154,58 @@ async function fetchIndicatorData(indicatorCode) {
 }
 
 /**
- * Get indicator metadata (name, description)
+ * Get indicator metadata (name, description), cached in memory for 24h.
  */
-async function getIndicatorInfo(indicatorCode) {
-  try {
-    const response = await axios.get(`${WHO_BASE}/Indicator?$filter=IndicatorCode eq '${indicatorCode}'`, { timeout: 6000 });
-    const info = response.data?.value?.[0] || {};
-    return {
-      code: indicatorCode,
-      name: info.IndicatorName || indicatorCode,
-      language: info.Language || 'EN'
-    };
-  } catch (err) {
-    if (err.response?.status && err.response.status >= 400 && err.response.status < 500) {
-      return { code: indicatorCode, name: indicatorCode };
-    }
-    throw err;
+async function getIndicatorInfo(indicatorCode, options = {}) {
+  const { signal } = options || {};
+  const cached = indicatorInfoCache.get(indicatorCode);
+  if (cached !== undefined) {
+    return cached;
   }
+
+  const load = async () => {
+    try {
+      const response = await axios.get(`${WHO_BASE}/Indicator?$filter=IndicatorCode eq '${indicatorCode}'`, {
+        timeout: 6000,
+        ...(signal ? { signal } : {}),
+      });
+      const info = response.data?.value?.[0] || {};
+      return {
+        code: indicatorCode,
+        name: info.IndicatorName || indicatorCode,
+        language: info.Language || 'EN'
+      };
+    } catch (err) {
+      const status = err.response?.status;
+      if (status && status >= 400 && status < 500 && status !== 429) {
+        return { code: indicatorCode, name: indicatorCode };
+      }
+      throw err;
+    }
+  };
+
+  if (signal) {
+    const info = await load();
+    indicatorInfoCache.set(indicatorCode, info);
+    return info;
+  }
+
+  return indicatorInfoCache.getOrLoad(indicatorCode, load);
 }
 
 /**
  * Query WHO GHO for relevant statistics based on claim text
  * @param {string} claimText
+ * @param {{ signal?: AbortSignal }} [options]
  * @returns {Promise<Array>} - Array of data points with context
  */
-async function queryWHOData(claimText) {
+async function queryWHOData(claimText, options = {}) {
+  const { signal } = options || {};
   const indicators = extractIndicators(claimText);
+  if (indicators.length === 0) {
+    return [];
+  }
+
   const results = [];
   const errors = [];
 
@@ -174,8 +213,8 @@ async function queryWHOData(claimText) {
     indicators.map(async (code) => {
       try {
         const [info, data] = await Promise.all([
-          getIndicatorInfo(code).catch(() => ({ code, name: code })),
-          fetchIndicatorData(code)
+          getIndicatorInfo(code, { signal }).catch(() => ({ code, name: code })),
+          fetchIndicatorData(code, { signal })
         ]);
 
         if (data.length > 0) {

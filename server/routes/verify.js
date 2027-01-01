@@ -10,34 +10,22 @@ const { searchFdaAlerts } = require('../services/openFdaService');
 const zdrScrubber = require('../utils/zdrScrubber');
 const { withCircuitBreaker, circuitBreakers } = require('../utils/circuitBreaker');
 const { createImageUploadMiddleware } = require('../middleware/imageUpload');
+const { requireTurnstile } = require('../middleware/turnstile');
 const { jobQueue } = require('../utils/jobQueue');
+const { createSharedQuota } = require('../utils/rateLimitStore');
 const { authenticateToken } = require('./auth');
 const { writeAuditLog } = require('../utils/auditLog');
 
 const ASYNC_QUOTA_MAX = 10;
 const ASYNC_QUOTA_WINDOW_MS = 15 * 60 * 1000;
-const asyncJobQuota = new Map();
+const asyncJobQuota = createSharedQuota('async_verify', ASYNC_QUOTA_MAX, ASYNC_QUOTA_WINDOW_MS);
 
-function consumeAsyncQuota(userId) {
-  const now = Date.now();
-  if (asyncJobQuota.size > 1000) {
-    for (const [key, entry] of asyncJobQuota.entries()) {
-      if (now >= entry.resetAt) {
-        asyncJobQuota.delete(key);
-      }
-    }
-  }
-  const existing = asyncJobQuota.get(userId);
-  if (!existing || now >= existing.resetAt) {
-    asyncJobQuota.set(userId, { count: 1, resetAt: now + ASYNC_QUOTA_WINDOW_MS });
-    return { allowed: true, retryAfterSec: 0 };
-  }
-  if (existing.count >= ASYNC_QUOTA_MAX) {
-    const retryAfterSec = Math.max(1, Math.ceil((existing.resetAt - now) / 1000));
-    return { allowed: false, retryAfterSec };
-  }
-  existing.count += 1;
-  return { allowed: true, retryAfterSec: 0 };
+async function consumeAsyncQuota(userId) {
+  const result = await asyncJobQuota.consume(userId);
+  const retryAfterSec = result.allowed
+    ? 0
+    : Math.max(1, Math.ceil((result.retryAfterMs || ASYNC_QUOTA_WINDOW_MS) / 1000));
+  return { allowed: result.allowed, retryAfterSec };
 }
 
 const handleUpload = createImageUploadMiddleware(
@@ -62,16 +50,28 @@ function errorResponse(res, status, message, code, details = null) {
  * Body: { claim: string } OR multipart with image file + optional claim
  * Returns: Structured fact-check result
  */
-router.post('/verify', handleUpload, async (req, res) => {
+router.post('/verify', handleUpload, requireTurnstile('verify'), async (req, res) => {
   const startTime = Date.now();
-  const requestId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 11)}`;
+  const requestId = req.requestId || `req_${Date.now()}_${Math.random().toString(36).slice(2, 11)}`;
 
   try {
     if (req.body?.claim !== undefined && typeof req.body.claim !== 'string') {
       return errorResponse(res, 400, 'Claim must be a valid text string.', 'INVALID_CLAIM');
     }
 
+    if (req.file && req.body?.imageConsent !== 'true') {
+      return errorResponse(
+        res,
+        400,
+        'Explicit consent is required before uploading an image for OCR processing.',
+        'IMAGE_CONSENT_REQUIRED'
+      );
+    }
+
     const rawManualClaim = req.body?.claim?.trim() || '';
+    if (rawManualClaim.length > 5000) {
+      return errorResponse(res, 400, 'Claim must be 5,000 characters or fewer.', 'CLAIM_TOO_LONG');
+    }
     let claimText = rawManualClaim;
     let ocrText = null;
     let scrubbedOcrText = null;
@@ -83,8 +83,8 @@ router.post('/verify', handleUpload, async (req, res) => {
       console.log(`[${requestId}] 🔍 Running OCR on image (${req.file.mimetype}, ${req.file.size} bytes)`);
 
       try {
-        ocrText = await withCircuitBreaker('mistral', () =>
-          extractTextFromImage(req.file.buffer, req.file.mimetype)
+        ocrText = await withCircuitBreaker('mistral', (signal) =>
+          extractTextFromImage(req.file.buffer, req.file.mimetype, ...(signal ? [{ signal }] : []))
         );
       } catch (ocrErr) {
         console.error(`[${requestId}] ❌ OCR API call failed:`, ocrErr.message);
@@ -104,16 +104,17 @@ router.post('/verify', handleUpload, async (req, res) => {
         );
       }
 
-      // Scrub OCR text before returning or forwarding
+      // Cap OCR text to 5000 chars before running best-effort text PHI redaction (does not scrub image pixels prior to OCR)
       if (ocrText && ocrText.trim()) {
-        scrubbedOcrText = zdrScrubber.scrub(ocrText);
+        const boundedOcrText = ocrText.trim().slice(0, 5000);
+        scrubbedOcrText = zdrScrubber.scrub(boundedOcrText);
         claimText = claimText
-          ? `${ocrText}\n\nAdditional context: ${claimText}`
-          : ocrText;
+          ? `${boundedOcrText}\n\nAdditional context: ${claimText}`.slice(0, 5000)
+          : boundedOcrText;
       }
     }
 
-    // Run Zero-Data-Retention (ZDR) PHI Scrubber pass before validation or dispatch
+    // Run best-effort text PHI redaction (does not scrub image pixels prior to OCR) before validation or dispatch
     const phiCheck = zdrScrubber.detectPhi(claimText);
     if (phiCheck.hasPhi) {
       console.warn(`[${requestId}] ⚠️ PHI detected and scrubbed: ${phiCheck.categories.join(', ')}`);
@@ -144,23 +145,23 @@ router.post('/verify', handleUpload, async (req, res) => {
 
     // Step 2: Parallel data fetch from all 5 databases with circuit breakers
     const [whoData, healthfinderData, pubmedData, trialsData, fdaData] = await Promise.all([
-      withCircuitBreaker('who', () => queryWHOData(claimText)).catch((e) => {
+      withCircuitBreaker('who', (signal) => queryWHOData(claimText, ...(signal ? [{ signal }] : []))).catch((e) => {
         console.warn(`[${requestId}] WHO query failed:`, e.message);
         return [];
       }),
-      withCircuitBreaker('healthfinder', () => getHealthRecommendations(claimText)).catch((e) => {
+      withCircuitBreaker('healthfinder', (signal) => getHealthRecommendations(claimText, ...(signal ? [{ signal }] : []))).catch((e) => {
         console.warn(`[${requestId}] Healthfinder query failed:`, e.message);
         return [];
       }),
-      withCircuitBreaker('pubmed', () => searchPubMed(claimText)).catch((e) => {
+      withCircuitBreaker('pubmed', (signal) => searchPubMed(claimText, ...(signal ? [{ signal }] : []))).catch((e) => {
         console.warn(`[${requestId}] PubMed query failed:`, e.message);
         return [];
       }),
-      withCircuitBreaker('clinicaltrials', () => searchClinicalTrials(claimText)).catch((e) => {
+      withCircuitBreaker('clinicaltrials', (signal) => searchClinicalTrials(claimText, ...(signal ? [{ signal }] : []))).catch((e) => {
         console.warn(`[${requestId}] ClinicalTrials query failed:`, e.message);
         return [];
       }),
-      withCircuitBreaker('openfda', () => searchFdaAlerts(claimText)).catch((e) => {
+      withCircuitBreaker('openfda', (signal) => searchFdaAlerts(claimText, ...(signal ? [{ signal }] : []))).catch((e) => {
         console.warn(`[${requestId}] OpenFDA query failed:`, e.message);
         return [];
       })
@@ -169,8 +170,8 @@ router.post('/verify', handleUpload, async (req, res) => {
     console.log(`[${requestId}] 📊 WHO: ${whoData.length} | Healthfinder: ${healthfinderData.length} | PubMed: ${pubmedData.length} | ClinicalTrials: ${trialsData.length} | OpenFDA: ${fdaData.length}`);
 
     // Step 3: Run Gemini fact-check with the deep-science evidence base
-    const factCheckResult = await withCircuitBreaker('gemini', () =>
-      factCheckClaim(claimText, whoData, healthfinderData, pubmedData, trialsData, fdaData)
+    const factCheckResult = await withCircuitBreaker('gemini', (signal) =>
+      factCheckClaim(claimText, whoData, healthfinderData, pubmedData, trialsData, fdaData, ...(signal ? [{ signal }] : []))
     );
 
     // Step 4: Assemble full response
@@ -260,7 +261,7 @@ router.post('/verify', handleUpload, async (req, res) => {
 
 // Async background verification queue endpoint (heavy OCR / multi-source calls)
 router.post('/verify/async', authenticateToken, async (req, res) => {
-  const quota = consumeAsyncQuota(req.user.id);
+  const quota = await consumeAsyncQuota(req.user.id);
   if (!quota.allowed) {
     res.set('Retry-After', String(quota.retryAfterSec));
     return errorResponse(
@@ -282,16 +283,26 @@ router.post('/verify/async', authenticateToken, async (req, res) => {
     'verify_claim',
     async () => {
       const [whoData, healthfinderData, pubmedData, trialsData, fdaData] = await Promise.all([
-        withCircuitBreaker('who', () => queryWHOData(scrubbed)).catch(() => []),
-        withCircuitBreaker('healthfinder', () => getHealthRecommendations(scrubbed)).catch(() => []),
-        withCircuitBreaker('pubmed', () => searchPubMed(scrubbed)).catch(() => []),
-        withCircuitBreaker('clinicaltrials', () => searchClinicalTrials(scrubbed)).catch(() => []),
-        withCircuitBreaker('openfda', () => searchFdaAlerts(scrubbed)).catch(() => []),
+        withCircuitBreaker('who', (signal) => queryWHOData(scrubbed, ...(signal ? [{ signal }] : []))).catch(() => []),
+        withCircuitBreaker('healthfinder', (signal) => getHealthRecommendations(scrubbed, ...(signal ? [{ signal }] : []))).catch(() => []),
+        withCircuitBreaker('pubmed', (signal) => searchPubMed(scrubbed, ...(signal ? [{ signal }] : []))).catch(() => []),
+        withCircuitBreaker('clinicaltrials', (signal) => searchClinicalTrials(scrubbed, ...(signal ? [{ signal }] : []))).catch(() => []),
+        withCircuitBreaker('openfda', (signal) => searchFdaAlerts(scrubbed, ...(signal ? [{ signal }] : []))).catch(() => []),
       ]);
-      const verdict = await withCircuitBreaker('gemini', () =>
-        factCheckClaim(scrubbed, whoData, healthfinderData, pubmedData, trialsData, fdaData)
+      const verdict = await withCircuitBreaker('gemini', (signal) =>
+        factCheckClaim(scrubbed, whoData, healthfinderData, pubmedData, trialsData, fdaData, ...(signal ? [{ signal }] : []))
       );
-      return { claim: scrubbed.slice(0, 500), verdict };
+      return {
+        claim: scrubbed.slice(0, 500),
+        verdict,
+        sources: {
+          who: whoData,
+          healthfinder: healthfinderData,
+          pubmed: pubmedData,
+          clinicalTrials: trialsData,
+          fdaAlerts: fdaData,
+        },
+      };
     },
     { meta: { ownerId: req.user.id } }
   );
@@ -300,13 +311,14 @@ router.post('/verify/async', authenticateToken, async (req, res) => {
     action: 'verify.async_enqueue',
     resource: 'job',
     resourceId: jobId,
-    metadata: { claimLength: scrubbed.length }
+    metadata: { claimLength: scrubbed.length },
+    req,
   }).catch(() => {});
   return res.status(202).json({ success: true, jobId, status: 'queued' });
 });
 
-router.get('/jobs/:jobId', authenticateToken, (req, res) => {
-  const job = jobQueue.get(req.params.jobId);
+router.get('/jobs/:jobId', authenticateToken, async (req, res) => {
+  const job = await jobQueue.getAsync(req.params.jobId);
   if (!job || (job.ownerId && job.ownerId !== req.user.id && req.user.role !== 'ADMIN')) {
     return errorResponse(res, 404, 'Job not found or expired.', 'JOB_NOT_FOUND');
   }

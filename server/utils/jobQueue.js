@@ -1,9 +1,12 @@
 const crypto = require('crypto');
+const { getRedisClient, isRedisReady } = require('./redisClient');
+
+const REDIS_JOB_PREFIX = 'mv:job:';
 
 /**
  * Lightweight bounded background job queue with concurrency limit, retries,
- * exponential backoff, and dead-letter retention. Enables heavy OCR /
- * multi-source verification tasks to run asynchronously off the request path.
+ * exponential backoff, dead-letter retention, and optional Redis write-through
+ * mirroring so other instances can read job state via `getAsync(id)`.
  */
 class JobQueue {
   constructor({ concurrency = 2, maxJobs = 200, maxRetries = 2, jobTtlMs = 30 * 60 * 1000 } = {}) {
@@ -14,6 +17,33 @@ class JobQueue {
     this.jobs = new Map();
     this.pending = [];
     this.active = 0;
+  }
+
+  _serialize(job) {
+    return {
+      id: job.id,
+      type: job.type,
+      status: job.status,
+      attempts: job.attempts,
+      result: job.result,
+      error: job.error,
+      ownerId: job.meta?.ownerId ?? null,
+      createdAt: new Date(job.createdAt).toISOString(),
+      updatedAt: new Date(job.updatedAt).toISOString(),
+    };
+  }
+
+  _mirrorToRedis(job) {
+    const client = getRedisClient();
+    if (!client || !isRedisReady()) return;
+    const key = `${REDIS_JOB_PREFIX}${job.id}`;
+    const ttlSec = Math.max(60, Math.ceil(this.jobTtlMs / 1000));
+    try {
+      const payload = JSON.stringify(this._serialize(job));
+      Promise.resolve(client.set(key, payload, 'EX', ttlSec)).catch(() => {});
+    } catch {
+      // Ignore serialization or transient Redis errors; keep local state intact
+    }
   }
 
   _prune() {
@@ -52,6 +82,7 @@ class JobQueue {
       updatedAt: now,
     };
     this.jobs.set(id, job);
+    this._mirrorToRedis(job);
     this.pending.push({ id, handler });
     queueMicrotask(() => this._drain());
     return id;
@@ -60,17 +91,23 @@ class JobQueue {
   get(id) {
     const job = this.jobs.get(id);
     if (!job) return null;
-    return {
-      id: job.id,
-      type: job.type,
-      status: job.status,
-      attempts: job.attempts,
-      result: job.result,
-      error: job.error,
-      ownerId: job.meta?.ownerId ?? null,
-      createdAt: new Date(job.createdAt).toISOString(),
-      updatedAt: new Date(job.updatedAt).toISOString(),
-    };
+    return this._serialize(job);
+  }
+
+  async getAsync(id) {
+    const local = this.get(id);
+    if (local) return local;
+
+    const client = getRedisClient();
+    if (!client || !isRedisReady()) return null;
+
+    try {
+      const raw = await client.get(`${REDIS_JOB_PREFIX}${id}`);
+      if (!raw) return null;
+      return JSON.parse(raw);
+    } catch {
+      return null;
+    }
   }
 
   stats() {
@@ -99,12 +136,14 @@ class JobQueue {
     job.status = 'running';
     job.attempts += 1;
     job.updatedAt = Date.now();
+    this._mirrorToRedis(job);
     try {
       const result = await handler();
       job.status = 'completed';
       job.result = result;
       job.error = null;
       job.updatedAt = Date.now();
+      this._mirrorToRedis(job);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Job execution failed';
       if (job.attempts <= this.maxRetries) {
@@ -112,6 +151,7 @@ class JobQueue {
         job.status = 'queued';
         job.error = message;
         job.updatedAt = Date.now();
+        this._mirrorToRedis(job);
         setTimeout(() => {
           this.pending.push({ id: job.id, handler });
           this._drain();
@@ -120,6 +160,7 @@ class JobQueue {
         job.status = 'failed';
         job.error = message;
         job.updatedAt = Date.now();
+        this._mirrorToRedis(job);
       }
     } finally {
       this.active -= 1;

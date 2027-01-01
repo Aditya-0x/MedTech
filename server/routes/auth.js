@@ -8,6 +8,7 @@ const { sendWelcomeEmail, sendOtpEmail, sendContactEmail } = require('../service
 const { withCircuitBreaker } = require('../utils/circuitBreaker');
 const { hashPassword, verifyPassword, needsRehash } = require('../utils/passwordHash');
 const { writeAuditLog } = require('../utils/auditLog');
+const { decryptHistoryRecord } = require('../utils/fieldCrypto');
 
 // JWT_SECRET must be set in environment - no fallback for security
 const JWT_SECRET = process.env.JWT_SECRET;
@@ -178,6 +179,28 @@ async function cleanupExpiredOtps() {
     return result?.count ?? 0;
   } catch (err) {
     console.error('⚠️ Expired OTP cleanup failed:', err.message);
+    return 0;
+  }
+}
+
+async function cleanupExpiredSessions() {
+  if (typeof prisma.session?.deleteMany !== 'function') {
+    return 0;
+  }
+  try {
+    const now = new Date();
+    const revokedCutoff = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+    const result = await prisma.session.deleteMany({
+      where: {
+        OR: [
+          { expiresAt: { lt: now } },
+          { revokedAt: { lt: revokedCutoff } }
+        ]
+      }
+    });
+    return result?.count ?? 0;
+  } catch (err) {
+    console.error('⚠️ Expired session cleanup failed:', err.message);
     return 0;
   }
 }
@@ -471,7 +494,6 @@ router.post('/auth/login', async (req, res) => {
 
     res.json({
       success: true,
-      token,
       user: {
         id: user.id,
         name: user.name,
@@ -832,7 +854,6 @@ router.post('/auth/verify-otp', async (req, res) => {
 
     res.json({
       success: true,
-      token,
       user: {
         id: user.id,
         name: user.name,
@@ -889,14 +910,18 @@ router.post('/auth/google', async (req, res) => {
         ? normalizeEmail(mockProfile.email)
         : 'guest@medverify.pro';
 
+      let mockPicture = 'https://images.unsplash.com/photo-1612349317150-e413f6a5b16d?w=120&h=120&fit=crop&q=80';
+      if (mockProfile.picture !== undefined) {
+        const picCheck = validateProfilePicture(mockProfile.picture);
+        mockPicture = picCheck.valid ? picCheck.value : null;
+      }
+
       payloadData = {
         sub: typeof mockProfile.id === 'string' && mockProfile.id.trim() ? mockProfile.id.trim() : 'mock-id-123',
         email: mockEmail,
         email_verified: true,
         name: typeof mockProfile.name === 'string' && mockProfile.name.trim() ? mockProfile.name.trim() : 'Dr. Guest Clinician',
-        picture: typeof mockProfile.picture === 'string' && mockProfile.picture.trim()
-          ? mockProfile.picture.trim()
-          : 'https://images.unsplash.com/photo-1612349317150-e413f6a5b16d?w=120&h=120&fit=crop&q=80',
+        picture: mockPicture,
       };
     } else if (typeof credential === 'string' && credential.trim()) {
       const googleClientId = process.env.GOOGLE_CLIENT_ID;
@@ -981,6 +1006,7 @@ router.post('/auth/google', async (req, res) => {
       where: { email: emailKey }
     });
     let isNewUser = false;
+    let passwordCleared = false;
 
     if (!user) {
       const displayName = (typeof payloadData.name === 'string' && payloadData.name.trim())
@@ -994,7 +1020,9 @@ router.post('/auth/google', async (req, res) => {
           googleId: payloadData.sub,
           ...(typeof payloadData.picture === 'string' && payloadData.picture.trim()
             ? { picture: payloadData.picture.trim() }
-            : {}),
+            : payloadData.picture === null
+              ? { picture: null }
+              : {}),
           points: 0,
           emailVerified: true
         }
@@ -1004,10 +1032,16 @@ router.post('/auth/google', async (req, res) => {
       withCircuitBreaker('email', () => sendWelcomeEmail(user.email, user.name))
         .catch(err => console.error('Welcome email failed:', err.message));
     } else if (!user.googleId) {
+      const shouldClearPassword = !user.emailVerified;
       user = await prisma.user.update({
         where: { id: user.id },
-        data: { googleId: payloadData.sub, emailVerified: true }
+        data: {
+          googleId: payloadData.sub,
+          emailVerified: true,
+          ...(shouldClearPassword ? { passwordHash: null } : {})
+        }
       });
+      passwordCleared = shouldClearPassword;
     } else if (user.googleId !== payloadData.sub) {
       return res.status(409).json({
         success: false,
@@ -1024,13 +1058,16 @@ router.post('/auth/google', async (req, res) => {
       action: 'auth.google_login',
       resource: 'session',
       resourceId: sessionId,
-      metadata: { isNewUser, isMock: mockProfile !== undefined },
+      metadata: {
+        isNewUser,
+        isMock: mockProfile !== undefined,
+        ...(passwordCleared ? { passwordCleared: true } : {})
+      },
       req
     }).catch(() => {});
 
     res.json({
       success: true,
-      token,
       user: {
         id: user.id,
         name: user.name,
@@ -1098,8 +1135,16 @@ const authenticateToken = async (req, res, next) => {
       });
     }
 
-    const sessionId = typeof verified.jti === 'string' && verified.jti ? verified.jti : null;
-    if (sessionId && typeof prisma.session?.findUnique === 'function') {
+    const sessionId = typeof verified.jti === 'string' && verified.jti.length > 0 ? verified.jti : null;
+    if (typeof prisma.session?.findUnique === 'function') {
+      if (!sessionId) {
+        return res.status(401).json({
+          success: false,
+          error: 'Invalid or expired session',
+          code: 'INVALID_TOKEN'
+        });
+      }
+
       const session = await prisma.session.findUnique({
         where: { id: sessionId },
         select: { id: true, userId: true, revokedAt: true, expiresAt: true, lastSeenAt: true }
@@ -1463,6 +1508,176 @@ router.get('/auth/me', authenticateToken, (req, res) => {
 });
 
 /**
+ * GET /api/auth/export
+ * DPDP Act Right to Access / Data Portability: exports authenticated user's safe profile,
+ * saved verification reports, and session metadata as a downloadable JSON attachment.
+ */
+router.get('/auth/export', authenticateToken, async (req, res) => {
+  try {
+    const user = await prisma.user.findUnique({
+      where: { id: req.user.id },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        picture: true,
+        points: true,
+        emailVerified: true,
+        createdAt: true
+      }
+    });
+
+    if (!user) {
+      return res.status(404).json({
+        success: false,
+        error: 'Account not found.',
+        code: 'USER_NOT_FOUND'
+      });
+    }
+
+    const rawSavedReports = typeof prisma.history?.findMany === 'function'
+      ? await prisma.history.findMany({
+          where: { userId: req.user.id },
+          orderBy: { savedAt: 'desc' },
+          select: {
+            id: true,
+            claim: true,
+            verdict: true,
+            confidence: true,
+            synthesis: true,
+            sources: true,
+            savedAt: true
+          }
+        })
+      : [];
+    const savedReports = rawSavedReports.map((item) => decryptHistoryRecord(item));
+
+    const sessions = typeof prisma.session?.findMany === 'function'
+      ? await prisma.session.findMany({
+          where: { userId: req.user.id },
+          orderBy: { createdAt: 'desc' },
+          select: {
+            id: true,
+            userAgent: true,
+            ipAddress: true,
+            createdAt: true,
+            lastSeenAt: true,
+            expiresAt: true,
+            revokedAt: true
+          }
+        })
+      : [];
+
+    const exportedAt = new Date().toISOString();
+    res.setHeader('Content-Disposition', 'attachment; filename="medverify-data-export.json"');
+
+    writeAuditLog({
+      userId: req.user.id,
+      action: 'auth.data_export',
+      resource: 'user',
+      resourceId: req.user.id,
+      metadata: { reportCount: savedReports.length, sessionCount: sessions.length },
+      req
+    }).catch(() => {});
+
+    return res.json({
+      success: true,
+      exportedAt,
+      user,
+      savedReports,
+      sessions
+    });
+  } catch (err) {
+    console.error('❌ Data export error:', err.message);
+    return res.status(500).json({
+      success: false,
+      error: 'Failed to export account data.',
+      code: 'DATA_EXPORT_FAILED'
+    });
+  }
+});
+
+/**
+ * DELETE /api/auth/account
+ * Body: { confirm: 'DELETE' }
+ * DPDP Act Right to Erasure: permanently deletes the authenticated user, OTP records,
+ * and cascaded History/Session rows, then writes an anonymized audit log entry.
+ */
+router.delete('/auth/account', authenticateToken, async (req, res) => {
+  try {
+    if (req.body?.confirm !== 'DELETE') {
+      return res.status(400).json({
+        success: false,
+        error: 'Please confirm permanent account deletion by sending confirm: "DELETE".',
+        code: 'CONFIRMATION_REQUIRED'
+      });
+    }
+
+    const emailKey = typeof req.user.email === 'string' ? req.user.email.toLowerCase() : null;
+
+    const executeDelete = async (tx) => {
+      if (typeof tx.user?.delete !== 'function') {
+        return { notSupported: true };
+      }
+
+      if (emailKey) {
+        if (typeof tx.otp?.deleteMany === 'function') {
+          await tx.otp.deleteMany({ where: { email: emailKey } });
+        } else if (typeof prisma.otp?.deleteMany === 'function') {
+          await prisma.otp.deleteMany({ where: { email: emailKey } });
+        }
+      }
+
+      await tx.user.delete({ where: { id: req.user.id } });
+      return { notSupported: false };
+    };
+
+    const result = typeof prisma.$transaction === 'function'
+      ? await prisma.$transaction(executeDelete)
+      : await executeDelete(prisma);
+
+    if (result?.notSupported) {
+      return res.status(501).json({
+        success: false,
+        error: 'Account deletion is not supported in this environment.',
+        code: 'NOT_SUPPORTED'
+      });
+    }
+
+    clearSessionCookie(res);
+
+    writeAuditLog({
+      userId: null,
+      action: 'auth.account_delete',
+      resource: 'user',
+      resourceId: null,
+      metadata: { deleted: true },
+      req
+    }).catch(() => {});
+
+    return res.json({
+      success: true,
+      message: 'Account and associated personal data permanently deleted.'
+    });
+  } catch (err) {
+    if (err.code === 'P2025') {
+      clearSessionCookie(res);
+      return res.status(404).json({
+        success: false,
+        error: 'Account not found.',
+        code: 'NOT_FOUND'
+      });
+    }
+    console.error('❌ Account deletion error:', err.message);
+    return res.status(500).json({
+      success: false,
+      error: 'Failed to delete account.',
+      code: 'ACCOUNT_DELETE_FAILED'
+    });
+  }
+});
+
+/**
  * POST /api/contact
  * Body: { name, email, subject, message }
  */
@@ -1474,16 +1689,32 @@ router.post('/contact', async (req, res) => {
       typeof name !== 'string' ||
       typeof email !== 'string' ||
       typeof subject !== 'string' ||
-      typeof message !== 'string' ||
-      !name.trim() ||
-      !email.trim() ||
-      !subject.trim() ||
-      !message.trim()
+      typeof message !== 'string'
     ) {
       return res.status(400).json({
         success: false,
         error: 'Please provide all required fields',
         code: 'MISSING_FIELDS'
+      });
+    }
+
+    const trimmedName = name.trim();
+    const trimmedSubject = subject.trim();
+    const trimmedMessage = message.trim();
+
+    if (!trimmedName || !email.trim() || !trimmedSubject || !trimmedMessage) {
+      return res.status(400).json({
+        success: false,
+        error: 'Please provide all required fields',
+        code: 'MISSING_FIELDS'
+      });
+    }
+
+    if (trimmedName.length > 100 || trimmedSubject.length > 200 || trimmedMessage.length > 5000) {
+      return res.status(400).json({
+        success: false,
+        error: 'Contact fields exceed maximum length (name: 100, subject: 200, message: 5000 characters).',
+        code: 'FIELD_TOO_LONG'
       });
     }
 
@@ -1499,7 +1730,7 @@ router.post('/contact', async (req, res) => {
     let emailSent = false;
     try {
       emailSent = await withCircuitBreaker('email', () =>
-        sendContactEmail(name.trim().slice(0, 100), emailKey, subject.trim().slice(0, 200), message.trim().slice(0, 5000))
+        sendContactEmail(trimmedName, emailKey, trimmedSubject, trimmedMessage)
       );
     } catch (emailErr) {
       console.error('❌ Contact email failure:', emailErr.message);
@@ -1535,5 +1766,6 @@ module.exports = {
   requireRole,
   resolveUserRole,
   JWT_SECRET,
-  cleanupExpiredOtps
+  cleanupExpiredOtps,
+  cleanupExpiredSessions
 };

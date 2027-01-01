@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { API_BASE, parseJsonSafe } from '../utils/api';
 
-export default function LoginModal({ isOpen, onClose, onLoginSuccess, theme, onToggleTheme }) {
+export default function LoginModal({ isOpen, onClose, onLoginSuccess, theme }) {
   const [step, setStep] = useState('email'); // 'email' | 'otp' | 'name'
   const [email, setEmail] = useState('');
   const [name, setName] = useState('');
@@ -286,7 +286,7 @@ export default function LoginModal({ isOpen, onClose, onLoginSuccess, theme, onT
         <div className="p-6 sm:p-8 pb-4">
           <div className="flex items-center gap-3 mb-2">
             <span className="material-symbols-outlined text-primary text-3xl">verified_user</span>
-            <h1 id="login-modal-title" className="font-headline text-3xl text-on-surface font-bold">Sign In</h1>
+            <h2 id="login-modal-title" className="font-headline text-3xl text-on-surface font-bold">Sign In</h2>
           </div>
           <p className="font-body text-sm text-on-surface-variant mb-6">Passwordless Secure Clinical Fact-Checking</p>
 
@@ -444,7 +444,7 @@ export default function LoginModal({ isOpen, onClose, onLoginSuccess, theme, onT
           )}
         </div>
         <div className="bg-surface-container-low p-4 text-center font-body text-xs text-secondary border-t border-outline-variant/60 flex items-center justify-center gap-2">
-          <span className="material-symbols-outlined text-[14px]">lock</span> HIPAA secured. Zero data retention policies active.
+          <span className="material-symbols-outlined text-[14px]">lock</span> HttpOnly session cookies · Encrypted in transit · No third-party ads.
         </div>
       </div>
     </div>

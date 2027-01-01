@@ -11,16 +11,25 @@ function getTransporter() {
   const pass = process.env.SMTP_PASS;
   if (!user || !pass) return null;
 
-  const credKey = `${user}:${pass}`;
+  const host = (process.env.SMTP_HOST || 'smtp.gmail.com').trim() || 'smtp.gmail.com';
+  const parsedPort = Number.parseInt(process.env.SMTP_PORT || '465', 10);
+  const port = Number.isFinite(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : 465;
+  const rawSecure = process.env.SMTP_SECURE;
+  const secure =
+    rawSecure === undefined || rawSecure === ''
+      ? port === 465
+      : rawSecure.trim().toLowerCase() === 'true' || rawSecure.trim() === '1';
+
+  const credKey = `${host}:${port}:${secure}:${user}:${pass}`;
   if (!cachedTransporter || cachedCredKey !== credKey) {
     if (cachedTransporter && typeof cachedTransporter.close === 'function') {
       cachedTransporter.close();
     }
     cachedCredKey = credKey;
     cachedTransporter = nodemailer.createTransport({
-      host: 'smtp.gmail.com',
-      port: 465,
-      secure: true,
+      host,
+      port,
+      secure,
       pool: true,
       maxConnections: 5,
       maxMessages: 100,
@@ -61,11 +70,11 @@ const sendWelcomeEmail = async (userEmail, userName) => {
     html: `
       <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; color: #333; line-height: 1.6;">
         <h2 style="color: #00e5cc; border-bottom: 2px solid #f0f0f0; padding-bottom: 10px;">Welcome to Med-Verify Pro, ${safeName}!</h2>
-        <p>Thank you for joining our platform. You are now equipped with an AI-powered clinical synthesis engine built for NBEC 2026.</p>
+        <p>Thank you for joining our platform. You are now equipped with an AI-powered clinical evidence synthesis engine.</p>
         <p>Start verifying medical claims against PubMed and OpenFDA databases today and earn points for your contributions!</p>
         <br/>
-        <p style="border-top: 1px solid #f0f0f0; padding-top: 15px; font-size: 0.9em; color: #777;">
-          Best regards,<br/>
+        <p style="border-top: 1px solid #ece8e3; padding-top: 15px; font-size: 0.85em; color: #7d8581;">
+          Automated message from Med-Verify Pro.<br/>
           <strong>The Med-Verify Pro Team</strong>
         </p>
       </div>
@@ -225,9 +234,9 @@ const sendContactEmail = async (name, email, subject, message) => {
           "${safeMessage}"
         </div>
         <br/>
-        <p style="border-top: 1px solid #e0e0e0; padding-top: 15px; font-size: 0.85em; color: #888;">
-          Submitted securely via Med-Verify Pro Contact Portal.<br/>
-          <strong>Med-Verify Systems Admin</strong>
+        <p style="border-top: 1px solid #ece8e3; padding-top: 15px; font-size: 0.85em; color: #7d8581;">
+          Automated message from Med-Verify Pro Contact Portal.<br/>
+          <strong>The Med-Verify Pro Team</strong>
         </p>
       </div>
     `,

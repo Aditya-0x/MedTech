@@ -138,34 +138,8 @@ export default function ResultCard({
           <span className="tabular-nums">{confidence}% confidence</span>
         </div>
 
-        {/* Save & Copy actions */}
+        {/* Copy action */}
         <div className="flex items-center gap-1.5">
-          {!isSaved && (onSave || (!isAuthenticated && onSignInRequired)) && (
-            <Tooltip
-              content={isAuthenticated ? 'Save report to your archive (+15 pts)' : 'Sign in to save this report'}
-              position="top"
-            >
-              <button
-                type="button"
-                disabled={isSaving}
-                onClick={() => {
-                  if (isAuthenticated) {
-                    onSave?.();
-                  } else {
-                    onSignInRequired?.();
-                  }
-                }}
-                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full font-ui text-[11.5px] font-medium text-primary dark:text-primary-fixed hover:bg-primary/10 dark:hover:bg-primary-fixed/10 transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-wait"
-              >
-                <span>{isSaving ? 'Saving...' : isAuthenticated ? 'Save' : 'Sign in to save'}</span>
-              </button>
-            </Tooltip>
-          )}
-          {isSaved && (
-            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full font-ui text-[11px] font-medium text-emerald-700 dark:text-primary-fixed bg-emerald-500/10 dark:bg-primary-fixed/10">
-              <span>Saved</span>
-            </span>
-          )}
           <Tooltip content={copiedAnswer ? 'Copied!' : 'Copy headline & summary'} position="top">
             <button
               type="button"
@@ -425,12 +399,24 @@ export default function ResultCard({
 
           {fdaAlertsList.length > 0 && (
             <div className="p-4 rounded-2xl bg-rose-500/[0.05] border border-rose-500/20">
-              <p className="font-ui text-xs font-semibold text-rose-700 dark:text-rose-300 mb-1">
+              <p className="font-ui text-xs font-semibold text-rose-700 dark:text-rose-300 mb-2">
                 OpenFDA Alerts ({fdaAlertsList.length})
               </p>
-              <p className="font-body text-xs text-on-surface-variant dark:text-white/70">
-                {fdaAlertsList[0].productDescription}: {fdaAlertsList[0].reasonForRecall}
-              </p>
+              <ul className="space-y-1.5 font-body text-xs text-on-surface-variant dark:text-white/70">
+                {fdaAlertsList.map((alert, idx) => (
+                  <li key={`fda-${alert.recallNumber || idx}`} className="flex items-start gap-2 leading-relaxed">
+                    <span className="w-1.5 h-1.5 rounded-full bg-rose-500 dark:bg-rose-400 mt-1.5 shrink-0" aria-hidden="true" />
+                    <span>
+                      {alert.productDescription && (
+                        <strong className="font-medium text-on-surface dark:text-white">
+                          {alert.productDescription}:{' '}
+                        </strong>
+                      )}
+                      {alert.reasonForRecall || 'Recall notice issued.'}
+                    </span>
+                  </li>
+                ))}
+              </ul>
             </div>
           )}
 

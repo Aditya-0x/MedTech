@@ -16,6 +16,17 @@ const TRUMEDS_LOADING_STEPS = [
   'Checking safe everyday guidance for you...',
 ];
 
+const TRUMEDS_FOLLOWUP_STEPS = [
+  'Thinking through your question...',
+  'Checking guidance and safety notes...',
+  'Putting together a clear answer...',
+];
+
+const TRUMEDS_PHARMACY_STEPS = [
+  'Finding nearby pharmacies...',
+  'Checking local chemists & Jan Aushadhi Kendras...',
+];
+
 function CopyGlyph({ copied }) {
   if (copied) {
     return (
@@ -106,8 +117,20 @@ export function UserPromptBubble({ text, imagePreview, fallbackLabel = 'Uploaded
 /**
  * Minimal inline left-aligned loading line directly matching Gemini's `✦ Searching the web` UI.
  */
-export function InlineThinkingLine({ mode = 'claim', hasImage = false }) {
+export function InlineThinkingLine({ mode = 'claim', hasImage = false, medicineLabel = '' }) {
   const queue = useMemo(() => {
+    if (mode === 'trumeds-pharmacy') {
+      return TRUMEDS_PHARMACY_STEPS;
+    }
+    if (mode === 'trumeds-followup') {
+      return medicineLabel
+        ? [
+            'Thinking through your question...',
+            `Checking guidance for ${medicineLabel}...`,
+            'Putting together a clear answer...',
+          ]
+        : TRUMEDS_FOLLOWUP_STEPS;
+    }
     if (mode === 'trumeds') {
       return hasImage
         ? ['Reading your medicine photo...', ...TRUMEDS_LOADING_STEPS]
@@ -116,7 +139,7 @@ export function InlineThinkingLine({ mode = 'claim', hasImage = false }) {
     return hasImage
       ? ['Reading your uploaded screenshot...', ...CLAIMS_LOADING_STEPS]
       : CLAIMS_LOADING_STEPS;
-  }, [mode, hasImage]);
+  }, [mode, hasImage, medicineLabel]);
 
   const [stepIdx, setStepIdx] = useState(0);
 

@@ -77,14 +77,29 @@ function isGenericPharmacy(name) {
     nameLower.includes('government');
 }
 
+function isAbortError(err, signal) {
+  return Boolean(signal?.aborted || err?.code === 'ERR_CANCELED' || err?.name === 'CanceledError');
+}
+
+function resolveExplicitOpenStatus(place) {
+  if (typeof place?.opening_hours?.open_now === 'boolean') {
+    return place.opening_hours.open_now;
+  }
+  if (typeof place?.open_now === 'boolean') {
+    return place.open_now;
+  }
+  return null;
+}
+
 /**
  * Fallback OSM Overpass Method
  */
-async function locatePharmaciesOSM(lat, lng, radius = 20000) {
+async function locatePharmaciesOSM(lat, lng, radius = 20000, options = {}) {
+  const { signal } = options || {};
   const { userLat, userLng } = parseCoordinates(lat, lng);
 
   const overpassQuery = `
-    [out:json][timeout:25];
+    [out:json][timeout:8];
     (
       node["amenity"="pharmacy"](around:${radius}, ${userLat}, ${userLng});
       way["amenity"="pharmacy"](around:${radius}, ${userLat}, ${userLng});
@@ -102,15 +117,22 @@ async function locatePharmaciesOSM(lat, lng, radius = 20000) {
   let lastError = null;
 
   for (const url of overpassInstances) {
+    if (signal?.aborted) {
+      throw new Error('Request aborted');
+    }
     try {
       console.log(`🌐 Querying OSM Overpass API at: ${url}...`);
       response = await axios.post(url, overpassQuery, {
         headers: { 'Content-Type': 'text/plain', 'User-Agent': 'MedVerifyApp/1.0' },
-        timeout: 15000
+        timeout: 8000,
+        ...(signal ? { signal } : {}),
       });
       console.log(`✅ OSM Overpass query succeeded on: ${url}`);
       break;
     } catch (err) {
+      if (isAbortError(err, signal)) {
+        throw err;
+      }
       lastError = err;
       console.error(`⚠️ OSM query failed on instance ${url}: ${err.message}`);
     }
@@ -148,6 +170,7 @@ async function locatePharmaciesOSM(lat, lng, radius = 20000) {
       const fullAddress = addressParts.length > 0 ? addressParts.join(', ') : 'Registered pharmacy location';
       const isGeneric = isGenericPharmacy(name);
 
+      const openingHours = typeof tags.opening_hours === 'string' ? tags.opening_hours.trim() : '';
       return {
         id: `osm-${el.id}`,
         name,
@@ -157,8 +180,8 @@ async function locatePharmaciesOSM(lat, lng, radius = 20000) {
         latitude: shopLat,
         longitude: shopLng,
         distanceKm: parseFloat(distanceKm.toFixed(2)),
-        isOpen: true,
-        statusText: tags.opening_hours ? `Hours: ${tags.opening_hours}` : 'Hours unknown',
+        isOpen: openingHours === '24/7' ? true : null,
+        statusText: openingHours ? `Hours: ${openingHours}` : 'Hours unknown',
         isPartner: isGeneric
       };
     })
@@ -176,9 +199,11 @@ async function locatePharmaciesOSM(lat, lng, radius = 20000) {
 
 let cachedToken = null;
 let tokenExpiry = 0;
+let inFlightTokenPromise = null;
 
 /**
  * Resolve Ola Maps credentials: OAuth client credentials or static OLAMAPS_API_KEY.
+ * Singleflight-coalesces concurrent OAuth token refreshes via inFlightTokenPromise.
  * Returns { type: 'oauth', token } or { type: 'api_key', apiKey } or throws if unconfigured.
  */
 async function getOlaMapsAuth() {
@@ -191,29 +216,37 @@ async function getOlaMapsAuth() {
       return { type: 'oauth', token: cachedToken };
     }
 
-    console.log('🔑 Requesting new Ola Maps OAuth token...');
-    try {
-      const response = await axios.post(
-        'https://api.olamaps.io/auth/v1/token',
-        new URLSearchParams({
-          grant_type: 'client_credentials',
-          client_id: clientId,
-          client_secret: clientSecret
-        }),
-        {
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          timeout: 10000
-        }
-      );
+    if (!inFlightTokenPromise) {
+      console.log('🔑 Requesting new Ola Maps OAuth token...');
+      inFlightTokenPromise = (async () => {
+        const response = await axios.post(
+          'https://api.olamaps.io/auth/v1/token',
+          new URLSearchParams({
+            grant_type: 'client_credentials',
+            client_id: clientId,
+            client_secret: clientSecret
+          }),
+          {
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            timeout: 8000
+          }
+        );
 
-      if (response.data?.access_token) {
-        cachedToken = response.data.access_token;
-        const expiresInMs = (response.data.expires_in || 86400) * 1000;
-        tokenExpiry = Date.now() + expiresInMs;
-        console.log('✅ Ola Maps token renewed successfully.');
-        return { type: 'oauth', token: cachedToken };
-      }
-      throw new Error('No access_token present in Ola Maps OAuth response.');
+        if (response.data?.access_token) {
+          cachedToken = response.data.access_token;
+          const expiresInMs = (response.data.expires_in || 86400) * 1000;
+          tokenExpiry = Date.now() + expiresInMs;
+          console.log('✅ Ola Maps token renewed successfully.');
+          return { type: 'oauth', token: cachedToken };
+        }
+        throw new Error('No access_token present in Ola Maps OAuth response.');
+      })().finally(() => {
+        inFlightTokenPromise = null;
+      });
+    }
+
+    try {
+      return await inFlightTokenPromise;
     } catch (err) {
       console.error('❌ Ola Maps OAuth flow failed:', err.response?.data || err.message);
       if (staticApiKey) {
@@ -230,7 +263,8 @@ async function getOlaMapsAuth() {
   throw new Error('Ola Maps credentials (OLAMAPS_CLIENT_ID/SECRET or OLAMAPS_API_KEY) are not configured.');
 }
 
-function buildOlaRequestConfig(auth, params, requestId) {
+function buildOlaRequestConfig(auth, params, requestId, options = {}) {
+  const { signal, timeout = 8000 } = options || {};
   const queryParams = { ...params };
   const headers = { 'X-Request-Id': requestId };
 
@@ -240,17 +274,29 @@ function buildOlaRequestConfig(auth, params, requestId) {
     queryParams.api_key = auth.apiKey;
   }
 
-  return { params: queryParams, headers, timeout: 10000 };
+  return {
+    params: queryParams,
+    headers,
+    timeout,
+    ...(signal ? { signal } : {}),
+  };
 }
 
 /**
  * Fetch generic & nearby pharmacies from Ola Maps API
  */
-async function locatePharmaciesOla(lat, lng, radius = 20000) {
+async function locatePharmaciesOla(lat, lng, radius = 20000, options = {}) {
+  const { signal } = options || {};
   const { userLat, userLng } = parseCoordinates(lat, lng);
+  if (signal?.aborted) {
+    throw new Error('Request aborted');
+  }
   console.log(`🌐 Searching Ola Maps API within ${radius}m...`);
 
   const auth = await getOlaMapsAuth();
+  if (signal?.aborted) {
+    throw new Error('Request aborted');
+  }
   const textSearchUrl = 'https://api.olamaps.io/places/v1/textsearch';
 
   const searchQueries = ['generic pharmacy', 'Jan Aushadhi', 'generic medical store'];
@@ -258,28 +304,40 @@ async function locatePharmaciesOla(lat, lng, radius = 20000) {
   const seenPlaceIds = new Set();
   let textSearchErrors = 0;
 
-  for (const query of searchQueries) {
-    try {
-      const response = await axios.get(
-        textSearchUrl,
-        buildOlaRequestConfig(
-          auth,
-          { input: query, location: `${userLat},${userLng}`, radius },
-          `medverify-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
-        )
-      );
-
-      const predictions = response.data?.predictions || [];
-      for (const place of predictions) {
-        const id = place.place_id;
-        if (id && !seenPlaceIds.has(id)) {
-          seenPlaceIds.add(id);
-          allPredictions.push(place);
+  const searchResponses = await Promise.all(
+    searchQueries.map(async (query) => {
+      try {
+        const response = await axios.get(
+          textSearchUrl,
+          buildOlaRequestConfig(
+            auth,
+            { input: query, location: `${userLat},${userLng}`, radius },
+            `medverify-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+            { signal, timeout: 8000 }
+          )
+        );
+        return { predictions: response.data?.predictions || [] };
+      } catch (err) {
+        if (isAbortError(err, signal)) {
+          throw err;
         }
+        console.error(`⚠️ Ola Maps Text Search failed for "${query}":`, err.message);
+        return { error: err };
       }
-    } catch (err) {
+    })
+  );
+
+  for (const outcome of searchResponses) {
+    if (outcome.error) {
       textSearchErrors++;
-      console.error(`⚠️ Ola Maps Text Search failed for "${query}":`, err.message);
+      continue;
+    }
+    for (const place of outcome.predictions) {
+      const id = place.place_id;
+      if (id && !seenPlaceIds.has(id)) {
+        seenPlaceIds.add(id);
+        allPredictions.push(place);
+      }
     }
   }
 
@@ -319,7 +377,7 @@ async function locatePharmaciesOla(lat, lng, radius = 20000) {
           latitude: hasShopCoords ? shopLat : null,
           longitude: hasShopCoords ? shopLng : null,
           distanceKm: parseFloat(distanceKm.toFixed(2)),
-          isOpen: true,
+          isOpen: resolveExplicitOpenStatus(place),
           statusText: 'Ola Maps Verified Generic Location',
           isPartner: true
         };
@@ -332,6 +390,10 @@ async function locatePharmaciesOla(lat, lng, radius = 20000) {
     return olaPharmacies.slice(0, 15);
   }
 
+  if (signal?.aborted) {
+    throw new Error('Request aborted');
+  }
+
   // Fallback to Ola Nearby Search for standard pharmacies
   console.log('⚠️ No generic pharmacies found in Ola database. Querying nearby standard pharmacies...');
   const fallbackResponse = await axios.get(
@@ -339,7 +401,8 @@ async function locatePharmaciesOla(lat, lng, radius = 20000) {
     buildOlaRequestConfig(
       auth,
       { layers: 'venue', types: 'pharmacy', location: `${userLat},${userLng}`, radius, withCentroid: true },
-      `medverify-fallback-${Date.now()}`
+      `medverify-fallback-${Date.now()}`,
+      { signal, timeout: 8000 }
     )
   );
 
@@ -378,7 +441,7 @@ async function locatePharmaciesOla(lat, lng, radius = 20000) {
           latitude: hasShopCoords ? shopLat : null,
           longitude: hasShopCoords ? shopLng : null,
           distanceKm: parseFloat(distanceKm.toFixed(2)),
-          isOpen: true,
+          isOpen: resolveExplicitOpenStatus(place),
           statusText: 'Ola Maps Verified Location',
           isPartner: false
         };
@@ -399,28 +462,33 @@ async function locatePharmaciesOla(lat, lng, radius = 20000) {
 /**
  * Primary location API: Uses Ola Maps (falls back to OpenStreetMap if unavailable)
  */
-async function locatePharmacies(lat, lng, radius = 20000) {
+async function locatePharmacies(lat, lng, radius = 20000, options = {}) {
+  const { signal } = options || {};
   parseCoordinates(lat, lng);
   console.log(`🌐 Searching pharmacies within ${radius}m...`);
 
   try {
-    const olaPharmacies = await locatePharmaciesOla(lat, lng, radius);
+    const olaPharmacies = await locatePharmaciesOla(lat, lng, radius, options);
     if (olaPharmacies && olaPharmacies.length > 0) {
       return olaPharmacies;
     }
   } catch (olaErr) {
+    if (isAbortError(olaErr, signal)) {
+      throw olaErr;
+    }
     console.warn(`⚠️ Ola Maps unavailable (${olaErr.message}). Falling back to OpenStreetMap...`);
   }
 
   try {
-    return await locatePharmaciesOSM(lat, lng, radius);
+    return await locatePharmaciesOSM(lat, lng, radius, options);
   } catch (osmErr) {
+    if (isAbortError(osmErr, signal)) {
+      throw osmErr;
+    }
     console.error('❌ OSM pharmacy fallback failed:', osmErr.message);
     return [];
   }
 }
-
-const reverseGeocodeCache = new Map();
 
 function formatCompactLocation(primary, secondary) {
   const cleanPrimary = typeof primary === 'string' ? primary.trim() : '';
@@ -434,28 +502,32 @@ function formatCompactLocation(primary, secondary) {
 /**
  * Resolves latitude/longitude into a concise human-readable place name (e.g. "Phagwara, Punjab").
  * Uses Ola Maps reverse geocoding first when configured, falling back to OSM Nominatim.
+ * Caching is handled by the route layer (locationCache in routes/generic.js).
  */
-async function reverseGeocodeLocation(lat, lng) {
+async function reverseGeocodeLocation(lat, lng, options = {}) {
+  const { signal } = options || {};
   const { userLat, userLng } = parseCoordinates(lat, lng);
-  const cacheKey = `${userLat.toFixed(2)},${userLng.toFixed(2)}`;
-  if (reverseGeocodeCache.has(cacheKey)) {
-    return reverseGeocodeCache.get(cacheKey);
+  if (signal?.aborted) {
+    return null;
   }
 
   let resolvedName = null;
 
   try {
     const auth = await getOlaMapsAuth();
+    if (signal?.aborted) {
+      return null;
+    }
     const requestId = `medverify-revgeo-${Date.now()}`;
-    const config = buildOlaRequestConfig(
-      auth,
-      { latlng: `${userLat},${userLng}` },
-      requestId
+    const olaRes = await axios.get(
+      'https://api.olamaps.io/places/v1/reverse-geocode',
+      buildOlaRequestConfig(
+        auth,
+        { latlng: `${userLat},${userLng}` },
+        requestId,
+        { signal, timeout: 5000 }
+      )
     );
-    const olaRes = await axios.get('https://api.olamaps.io/places/v1/reverse-geocode', {
-      ...config,
-      timeout: 5000
-    });
 
     const firstResult = olaRes.data?.results?.[0];
     const components = Array.isArray(firstResult?.address_components)
@@ -484,10 +556,13 @@ async function reverseGeocodeLocation(lat, lng) {
       }
     }
   } catch (olaErr) {
+    if (isAbortError(olaErr, signal)) {
+      return null;
+    }
     console.warn(`⚠️ Ola reverse geocode skipped/failed (${olaErr.message}). Falling back to Nominatim...`);
   }
 
-  if (!resolvedName) {
+  if (!resolvedName && !signal?.aborted) {
     try {
       const nomRes = await axios.get('https://nominatim.openstreetmap.org/reverse', {
         params: {
@@ -501,7 +576,8 @@ async function reverseGeocodeLocation(lat, lng) {
           'User-Agent': 'MedVerifyApp/1.0',
           'Accept-Language': 'en'
         },
-        timeout: 5000
+        timeout: 5000,
+        ...(signal ? { signal } : {}),
       });
 
       const addr = nomRes.data?.address || {};
@@ -516,15 +592,10 @@ async function reverseGeocodeLocation(lat, lng) {
       const state = addr.state;
       resolvedName = formatCompactLocation(city, state) || nomRes.data?.name || null;
     } catch (nomErr) {
-      console.warn(`⚠️ Nominatim reverse geocode failed: ${nomErr.message}`);
+      if (!isAbortError(nomErr, signal)) {
+        console.warn(`⚠️ Nominatim reverse geocode failed: ${nomErr.message}`);
+      }
     }
-  }
-
-  if (resolvedName) {
-    if (reverseGeocodeCache.size > 200) {
-      reverseGeocodeCache.clear();
-    }
-    reverseGeocodeCache.set(cacheKey, resolvedName);
   }
 
   return resolvedName;

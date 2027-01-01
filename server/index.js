@@ -5,15 +5,22 @@ const cors = require('cors');
 const rateLimit = require('express-rate-limit');
 const { connectDB, checkDbHealth } = require('./config/db');
 const verifyRouter = require('./routes/verify');
-const { router: authRouter, authenticateToken, requireRole, cleanupExpiredOtps } = require('./routes/auth');
+const { router: authRouter, authenticateToken, requireRole, cleanupExpiredOtps, cleanupExpiredSessions } = require('./routes/auth');
 const historyRouter = require('./routes/history');
 const genericRouter = require('./routes/generic');
 const securityHeaders = require('./middleware/securityHeaders');
+const { originVerifyMiddleware, isOriginVerifyConfigured } = require('./middleware/originVerify');
+const { isTurnstileConfigured, warnIfTurnstileDisabled } = require('./middleware/turnstile');
+const { resolveTrustProxyHops } = require('./utils/trustProxy');
+const { createRateLimitStore, getRateLimitBackend } = require('./utils/rateLimitStore');
+const { disconnectRedis } = require('./utils/redisClient');
 const { getCircuitBreakerHealth } = require('./utils/circuitBreaker');
 const { telemetryMiddleware, getLatencyMetrics } = require('./utils/telemetry');
 const { jobQueue } = require('./utils/jobQueue');
 const { getHashAlgorithm } = require('./utils/passwordHash');
 const { writeAuditLog } = require('./utils/auditLog');
+const { getActiveCacheBackend } = require('./utils/cache');
+const { isFieldEncryptionEnabled, warnIfFieldEncryptionDisabled } = require('./utils/fieldCrypto');
 const { disconnectPrisma } = require('./prisma/client');
 
 // Connect to PostgreSQL asynchronously on startup
@@ -24,16 +31,14 @@ connectDB().catch((err) => {
 const app = express();
 const PORT = process.env.PORT || 5000;
 
-// Trust configured reverse proxy hops (e.g. 1 for ALB/Nginx, 2 for CloudFront -> ALB)
-const parsedTrustProxy = Number.parseInt(process.env.TRUST_PROXY_HOPS || '1', 10);
-const trustProxyHops = Number.isFinite(parsedTrustProxy) && parsedTrustProxy >= 0 && parsedTrustProxy <= 10
-  ? parsedTrustProxy
-  : 1;
+// Trust configured reverse proxy hops (1 = Nginx/ALB, 2 = CloudFront -> ALB, 3 = Vercel -> CloudFront -> ALB)
+const { hops: trustProxyHops } = resolveTrustProxyHops(process.env.TRUST_PROXY_HOPS);
 app.set('trust proxy', trustProxyHops);
 app.disable('x-powered-by');
 
-// Security headers, dynamic CSP & structured request telemetry/tracing
+// Security headers, dynamic CSP, optional CloudFront origin verification & structured request telemetry/tracing
 app.use(securityHeaders);
+app.use(originVerifyMiddleware);
 app.use(telemetryMiddleware);
 
 // Build allowed CORS origins from ALLOWED_ORIGINS or dev defaults
@@ -74,7 +79,7 @@ app.use(cors((req, callback) => {
       origin: true,
       credentials: true,
       methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-      allowedHeaders: ['Content-Type', 'Authorization', 'Idempotency-Key', 'X-Request-Id', 'traceparent'],
+      allowedHeaders: ['Content-Type', 'Authorization', 'Idempotency-Key', 'X-Request-Id', 'X-Turnstile-Token', 'traceparent'],
       exposedHeaders: ['X-Request-Id', 'traceparent']
     });
   }
@@ -84,10 +89,12 @@ app.use(cors((req, callback) => {
 
 app.use(express.json({ limit: '2mb' }));
 
-// Rate limiting (relaxed in local development so Vite HMR + React StrictMode don't trip it)
+// Rate limiting (Redis-backed when REDIS_URL is ready, bounded memory fallback otherwise)
+const apiWindowMs = 15 * 60 * 1000;
 const apiLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
+  windowMs: apiWindowMs,
   max: process.env.NODE_ENV === 'production' ? 100 : 1000,
+  store: createRateLimitStore('api', apiWindowMs),
   message: {
     success: false,
     error: 'Too many requests, please try again later.',
@@ -97,16 +104,48 @@ const apiLimiter = rateLimit({
   legacyHeaders: false
 });
 
-// Stricter rate limit for credential/auth mutation endpoints (skip read-only session checks & authenticated profile/session management)
+// Stricter rate limit for AI-backed analysis endpoints (protects billing while keeping guest access)
+const aiWindowMs = 15 * 60 * 1000;
+const aiLimiter = rateLimit({
+  windowMs: aiWindowMs,
+  max: process.env.NODE_ENV === 'production' ? 20 : 200,
+  store: createRateLimitStore('ai', aiWindowMs),
+  message: {
+    success: false,
+    error: 'Too many analysis requests, please try again later.',
+    code: 'AI_RATE_LIMIT_EXCEEDED'
+  },
+  standardHeaders: true,
+  legacyHeaders: false
+});
+
+// Dedicated rate limit for public contact form endpoint
+const contactWindowMs = 60 * 60 * 1000;
+const contactLimiter = rateLimit({
+  windowMs: contactWindowMs,
+  max: process.env.NODE_ENV === 'production' ? 5 : 50,
+  store: createRateLimitStore('contact', contactWindowMs),
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    error: 'Too many contact messages sent. Please try again later.',
+    code: 'CONTACT_RATE_LIMIT_EXCEEDED'
+  }
+});
+
+// Stricter rate limit for credential/auth mutation endpoints (skip read-only session checks, logout & authenticated profile/session management)
+const authWindowMs = 15 * 60 * 1000;
 const authLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
+  windowMs: authWindowMs,
   max: 10,
+  store: createRateLimitStore('auth', authWindowMs),
   skip: (req) => {
     const cleanPath = req.path || '';
-    if (req.method === 'GET' && (cleanPath === '/me' || cleanPath === '/sessions')) return true;
+    if (req.method === 'GET' && (cleanPath === '/me' || cleanPath === '/sessions' || cleanPath === '/export')) return true;
     if (req.method === 'PATCH' && cleanPath === '/profile') return true;
-    if (req.method === 'DELETE' && cleanPath.startsWith('/sessions/')) return true;
-    if (req.method === 'POST' && cleanPath === '/sessions/revoke-others') return true;
+    if (req.method === 'DELETE' && (cleanPath.startsWith('/sessions/') || cleanPath === '/account')) return true;
+    if (req.method === 'POST' && (cleanPath === '/sessions/revoke-others' || cleanPath === '/logout')) return true;
     return false;
   },
   message: {
@@ -120,6 +159,10 @@ const authLimiter = rateLimit({
 
 app.use('/api/', apiLimiter);
 app.use('/api/auth/', authLimiter);
+app.post('/api/verify', aiLimiter);
+app.post('/api/generic/analyze', aiLimiter);
+app.post('/api/generic/chat', aiLimiter);
+app.post('/api/contact', contactLimiter);
 
 // Routes
 app.use('/api', verifyRouter);
@@ -165,7 +208,12 @@ app.get('/api/admin/metrics', authenticateToken, requireRole('ADMIN'), (req, res
       jobs: jobQueue.stats(),
       circuitBreakers: getCircuitBreakerHealth(),
       passwordHashAlgorithm: getHashAlgorithm(),
-      cacheBackend: process.env.REDIS_URL ? 'redis' : 'memory',
+      cacheBackend: getActiveCacheBackend(),
+      rateLimitBackend: getRateLimitBackend(),
+      trustProxyHops,
+      turnstileEnabled: isTurnstileConfigured(),
+      originVerifyEnabled: isOriginVerifyConfigured(),
+      fieldEncryptionEnabled: isFieldEncryptionEnabled(),
     },
     timestamp: new Date().toISOString()
   });
@@ -189,6 +237,8 @@ app.get('/api', (req, res) => {
         google: 'POST /api/auth/google',
         logout: 'POST /api/auth/logout',
         me: 'GET /api/auth/me',
+        export: 'GET /api/auth/export',
+        deleteAccount: 'DELETE /api/auth/account',
         profile: 'PATCH /api/auth/profile',
         sessions: 'GET /api/auth/sessions',
         revokeSession: 'DELETE /api/auth/sessions/:sessionId',
@@ -202,6 +252,7 @@ app.get('/api', (req, res) => {
       },
       generic: {
         analyze: 'POST /api/generic/analyze',
+        chat: 'POST /api/generic/chat',
         location: 'GET /api/generic/location'
       },
       admin: {
@@ -297,6 +348,8 @@ app.use((err, req, res, next) => {
 
 // Only listen if executed directly (not when imported as a serverless module)
 if (require.main === module) {
+  warnIfFieldEncryptionDisabled();
+  warnIfTurnstileDisabled();
   const server = app.listen(PORT, () => {
     console.log(`\n🏥 Med-Verify API Server running on http://localhost:${PORT}`);
     console.log(`📡 Health check: http://localhost:${PORT}/health\n`);
@@ -305,9 +358,10 @@ if (require.main === module) {
   server.requestTimeout = 120_000;
   server.headersTimeout = 65_000;
 
-  // Hourly sweep of expired OTP rows to prevent unbounded table growth
+  // Hourly sweep of expired OTP and expired/revoked session rows to prevent unbounded table growth
   const otpCleanupTimer = setInterval(() => {
     cleanupExpiredOtps().catch(() => {});
+    cleanupExpiredSessions().catch(() => {});
   }, 60 * 60 * 1000);
   otpCleanupTimer.unref?.();
 
@@ -315,6 +369,7 @@ if (require.main === module) {
     console.log(JSON.stringify({ level: 'info', ts: new Date().toISOString(), event: 'shutdown', signal }));
     clearInterval(otpCleanupTimer);
     server.close(async () => {
+      try { await disconnectRedis(); } catch {}
       try { await disconnectPrisma(); } catch {}
       process.exit(0);
     });

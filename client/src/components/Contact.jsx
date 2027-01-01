@@ -8,13 +8,30 @@ import {
   ShieldAlertIcon,
 } from './GlassPrimitives';
 
+const SUPPORT_EMAIL = (import.meta.env.VITE_SUPPORT_EMAIL || '').trim();
+const GRIEVANCE_EMAIL = (import.meta.env.VITE_GRIEVANCE_EMAIL || '').trim();
+
 const CHANNELS = [
-  {
-    label: 'Email',
-    value: 'adive00001@gmail.com',
-    href: 'mailto:adive00001@gmail.com',
-    external: false,
-  },
+  ...(SUPPORT_EMAIL
+    ? [
+        {
+          label: 'Support Email',
+          value: SUPPORT_EMAIL,
+          href: `mailto:${SUPPORT_EMAIL}`,
+          external: false,
+        },
+      ]
+    : []),
+  ...(GRIEVANCE_EMAIL
+    ? [
+        {
+          label: 'Grievance Officer',
+          value: GRIEVANCE_EMAIL,
+          href: `mailto:${GRIEVANCE_EMAIL}`,
+          external: false,
+        },
+      ]
+    : []),
   {
     label: 'GitHub',
     value: 'github.com/Aditya-0x',
@@ -197,6 +214,14 @@ export default function Contact({ user, theme = 'dark' }) {
               <PinIcon className="w-4 h-4" />
             </span>
           </div>
+
+          <div className="py-3">
+            <p className="font-ui text-xs text-on-surface-variant/80 dark:text-white/60 leading-relaxed">
+              For DPDP privacy requests or grievances, you can always select subject{' '}
+              <span className="font-semibold text-on-surface dark:text-white">&ldquo;Privacy / Grievance&rdquo;</span>{' '}
+              in the form.
+            </p>
+          </div>
         </section>
 
         {/* Right: Clean Frosted Contact Form */}
@@ -235,7 +260,7 @@ export default function Contact({ user, theme = 'dark' }) {
             <div className="rounded-2xl p-4 mb-5 flex items-start gap-2.5 bg-emerald-500/12 border border-emerald-500/25 text-emerald-800 dark:text-primary-fixed">
               <CheckCircleIcon className="w-4 h-4 mt-0.5 shrink-0" />
               <p className="font-body text-xs sm:text-sm font-medium">
-                Message received. Aditya Verma will reply to your email shortly.
+                Message received. We will review your inquiry and reply by email.
               </p>
             </div>
           )}
@@ -260,6 +285,7 @@ export default function Contact({ user, theme = 'dark' }) {
                   className={inputClasses}
                   value={formData.name}
                   onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+                  maxLength={100}
                   required
                   disabled={loading}
                   readOnly={!!user}
@@ -291,10 +317,11 @@ export default function Contact({ user, theme = 'dark' }) {
               <input
                 id="contact-subject"
                 type="text"
-                placeholder="How can we help?"
+                placeholder='How can we help? (e.g., "Privacy / Grievance")'
                 className={inputClasses}
                 value={formData.subject}
                 onChange={(e) => setFormData({ ...formData, subject: e.target.value })}
+                maxLength={200}
                 required
                 disabled={loading}
               />
@@ -310,6 +337,7 @@ export default function Contact({ user, theme = 'dark' }) {
                   className={`${inputClasses} h-24 resize-none`}
                   value={formData.message}
                   onChange={(e) => setFormData({ ...formData, message: e.target.value })}
+                  maxLength={5000}
                   required
                   disabled={loading}
                 />

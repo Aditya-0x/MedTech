@@ -140,30 +140,71 @@ function extractMedicalKeywords(claimText) {
     }
   }
 
-  const allTerms = [...foundPhrases, ...remainingWords].slice(0, 6);
+  const allTerms = [...foundPhrases, ...remainingWords].slice(0, 5);
+  if (allTerms.length === 0) return '';
   const queryParts = allTerms.map(term => (term.includes(' ') ? `"${term}"` : term));
-  return queryParts.join(' AND ');
+  return queryParts.length === 1 ? queryParts[0] : `(${queryParts.join(' OR ')})`;
+}
+
+const HTML_ENTITIES = {
+  '&amp;': '&',
+  '&lt;': '<',
+  '&gt;': '>',
+  '&quot;': '"',
+  '&#39;': "'",
+};
+
+/**
+ * Strip HTML tags and decode common HTML entities in PubMed paper titles.
+ */
+function cleanPaperTitle(rawTitle) {
+  if (!rawTitle || typeof rawTitle !== 'string') return 'Untitled Medical Study';
+  const cleaned = rawTitle
+    .replace(/<[^>]*>/g, '')
+    .replace(/&(?:amp|lt|gt|quot|#39);/gi, entity => HTML_ENTITIES[entity.toLowerCase()] || entity)
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/\.$/, '');
+  return cleaned || 'Untitled Medical Study';
 }
 
 /**
  * Searches PubMed for peer-reviewed literature matching keywords.
  * @param {string} claimText
+ * @param {{ signal?: AbortSignal }} [options]
  * @returns {Promise<Array>} List of relevant research papers
  */
-async function searchPubMed(claimText) {
-  if (!claimText || claimText.trim().length < 5) {
+async function searchPubMed(claimText, options = {}) {
+  if (!claimText || typeof claimText !== 'string' || claimText.trim().length < 5) {
     return [];
   }
 
+  const { signal } = options || {};
   const cleanedQuery = extractMedicalKeywords(claimText);
   if (!cleanedQuery) {
     console.log('⚠️ No valid medical keywords extracted for PubMed search.');
     return [];
   }
 
+  const apiKey = process.env.NCBI_API_KEY?.trim();
+  const headers = { 'User-Agent': 'MedVerifyPro/1.0' };
+  const requestConfig = {
+    headers,
+    timeout: 10000,
+    ...(signal ? { signal } : {}),
+  };
+
   console.log(`🔎 Querying PubMed: "${cleanedQuery}"...`);
-  const searchUrl = `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?db=pubmed&term=${encodeURIComponent(cleanedQuery)}&retmode=json&retmax=3`;
-  const searchResponse = await axios.get(searchUrl, { timeout: 10000 });
+  const searchResponse = await axios.get('https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi', {
+    ...requestConfig,
+    params: {
+      db: 'pubmed',
+      term: cleanedQuery,
+      retmode: 'json',
+      retmax: 3,
+      ...(apiKey ? { api_key: apiKey } : {}),
+    },
+  });
   const idList = searchResponse.data?.esearchresult?.idlist || [];
 
   if (idList.length === 0) {
@@ -171,15 +212,21 @@ async function searchPubMed(claimText) {
     return [];
   }
 
-  const summaryUrl = `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi?db=pubmed&id=${idList.join(',')}&retmode=json`;
-  const summaryResponse = await axios.get(summaryUrl, { timeout: 10000 });
+  const summaryResponse = await axios.get('https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi', {
+    ...requestConfig,
+    params: {
+      db: 'pubmed',
+      id: idList.join(','),
+      retmode: 'json',
+      ...(apiKey ? { api_key: apiKey } : {}),
+    },
+  });
   const results = summaryResponse.data?.result || {};
 
   const papers = idList.map(pmid => {
     const doc = results[pmid];
     if (!doc) return null;
 
-    const title = doc.title || 'Untitled Medical Study';
     const journal = doc.source || 'PubMed Article';
     const year = doc.pubdate ? doc.pubdate.split(' ')[0] : 'N/A';
     const authorsList = doc.authors || [];
@@ -188,7 +235,7 @@ async function searchPubMed(claimText) {
       : 'Unknown Authors';
 
     return {
-      title: title.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/\.$/, ''),
+      title: cleanPaperTitle(doc.title),
       authors,
       journal,
       year,

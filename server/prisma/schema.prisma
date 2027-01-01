@@ -87,4 +87,5 @@ model AuditLog {
   @@index([userId, createdAt(sort: Desc)])
   @@index([action, createdAt(sort: Desc)])
   @@index([resource, resourceId])
+  @@index([createdAt(sort: Desc), id(sort: Desc)])
 }

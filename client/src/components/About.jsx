@@ -10,7 +10,7 @@ import { ClaimsIcon, TruMedsIcon } from './SidebarIcons';
 const PILLARS = [
   {
     id: '01',
-    title: 'Verified Health Claims',
+    title: 'Evidence-Backed Fact Checks',
     description:
       'Cross-checks WHO data, PubMed studies, ClinicalTrials.gov, and OpenFDA recalls, then summarizes what matters in plain English.',
     Icon: ClaimsIcon,
@@ -19,14 +19,14 @@ const PILLARS = [
     id: '02',
     title: 'Affordable Generics',
     description:
-      'Matches brand-name medicines or prescription photos to active generic formulations and nearby pharmacies sorted by distance.',
+      'Matches brand-name medicines or prescription photos to active generic formulations, indicative INR estimates, and nearby pharmacies sorted by distance.',
     Icon: TruMedsIcon,
   },
   {
     id: '03',
-    title: 'Private by Design',
+    title: 'Privacy-Conscious Design',
     description:
-      'Removes personally identifiable details before external clinical lookups run so your questions stay private.',
+      'Applies best-effort text PHI redaction before external clinical lookups, asks explicit consent before image OCR or location lookup, and loads zero third-party ads.',
     Icon: CheckCircleIcon,
   },
 ];
@@ -58,7 +58,7 @@ export default function About({ theme = 'dark' }) {
         </h1>
 
         <p className="font-body text-sm sm:text-[15px] text-on-surface-variant dark:text-white/70 max-w-xl leading-relaxed">
-          MedVerify helps anyone check health claims and discover affordable generic medicines without heavy medical jargon or personal data clutter.
+          MedVerify helps anyone check health claims and discover affordable generic medicines without heavy medical jargon or third-party ad tracking.
         </p>
       </header>
 

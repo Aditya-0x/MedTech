@@ -62,9 +62,10 @@ async function checkDbHealth() {
       timestamp: new Date().toISOString()
     };
   } catch (error) {
+    console.error(`❌ Database health check failed: ${error.message}`);
     return {
       status: 'unhealthy',
-      error: error.message,
+      error: 'Database connectivity check failed',
       timestamp: new Date().toISOString()
     };
   }

@@ -13,7 +13,8 @@ function normalizeRouteKey(method, path, statusCode = 0, hasMatchedRoute = true)
   }
   const clean = (path || '/').split('?')[0]
     .replace(/\/history\/[^/]+/g, '/history/:id')
-    .replace(/\/jobs\/[^/]+/g, '/jobs/:id');
+    .replace(/\/jobs\/[^/]+/g, '/jobs/:id')
+    .replace(/\/auth\/sessions\/(?!revoke-others$)[^/]+/g, '/auth/sessions/:sessionId');
   return `${method} ${clean}`;
 }
 

@@ -42,10 +42,15 @@ Open **Actions -> Deploy to AWS -> Run workflow** and select `staging` or `prod`
 cd infrastructure
 npm ci
 npm run build
+# India data residency (Mumbai):
+npx cdk deploy -c env=prod -c account=<ACCOUNT_ID> -c region=ap-south-1
+# Default fallback region (existing staging stack):
 npx cdk deploy -c env=staging -c account=<ACCOUNT_ID> -c region=us-east-1
 ```
 
-Leave `VITE_API_URL` unset/empty when serving behind CloudFront so the client calls relative `/api/*` routes on the same origin.
+Leave `VITE_API_URL` unset/empty when serving behind CloudFront so the client calls relative `/api/*` routes on the same origin. Optional frontend env vars (`VITE_SUPPORT_EMAIL`, `VITE_GRIEVANCE_EMAIL`, `VITE_TURNSTILE_SITE_KEY`) can be set at client build time for support, DPDP grievance contact, and optional Cloudflare Turnstile bot gating. On the server, optionally set `TURNSTILE_SECRET` / `TURNSTILE_HOSTNAMES`, `REDIS_URL` (shared cache, rate-limit store, and async job mirror across ECS tasks), `ORIGIN_VERIFY_SECRET` (with CDK `-c enableOriginVerify=true` once present in `med-verify/<env>/app-secrets`), and a 32-byte `DATA_ENCRYPTION_KEY` (rotated via `node server/scripts/rotate-encryption-key.js` with `DATA_ENCRYPTION_KEY_PREVIOUS`). When CloudFront is enabled in `us-east-1` (`pl-3b927c52`) or `ap-south-1` (`pl-9aa247f3`), CDK locks ALB ingress strictly to the AWS-managed CloudFront origin-facing prefix list (override via `-c cloudFrontPrefixListId=...`), so smoke tests check `$FRONTEND_URL/health` on CloudFront deployments.
+
+> **India Public Launch / Operator Checklist:** Before opening to full public traffic, complete the remaining operator and legal items in [TODO.md](TODO.md): Cloudflare Turnstile keys/hostnames (if enabled), custom domain + ACM cert for HTTPS CloudFront→ALB, managed Redis (`REDIS_URL`) for multi-task ECS, offline backup of `DATA_ENCRYPTION_KEY`, setting `DATA_ENCRYPTION_KEY` in `med-verify/prod/app-secrets` before launching `prod`, privacy counsel review, vendor DPAs, moving AWS region to `ap-south-1` with RDS Multi-AZ/WAF, official NPPA/Jan Aushadhi price dataset, monitoring/alarms, and appointed Grievance Officer email.
 
 ---
 

@@ -1,46 +1,31 @@
 const { TtlCache } = require('./ttlCache');
+const { getRedisClient, isRedisReady } = require('./redisClient');
+
+const registeredCaches = new Set();
 
 /**
- * Unified cache adapter. Uses Redis automatically when REDIS_URL is configured
- * and the optional `ioredis` package is installed; otherwise falls back cleanly
- * to the bounded in-memory LRU + TTL cache.
+ * Unified cache adapter. Reuses the shared lazy `redisClient` singleton when
+ * REDIS_URL is configured and ready; otherwise falls back cleanly to a bounded
+ * in-memory LRU + TTL cache.
  */
 function createAppCache({ namespace = 'mv', maxEntries = 500, defaultTtlMs = 5 * 60 * 1000 } = {}) {
   const memory = new TtlCache({ maxEntries, defaultTtlMs });
-  let redisClient = null;
-  let backend = 'memory';
-
-  const redisUrl = process.env.REDIS_URL?.trim();
-  if (redisUrl) {
-    try {
-      // Optional dependency — only loaded when REDIS_URL is configured
-      // eslint-disable-next-line global-require
-      const Redis = require('ioredis');
-      redisClient = new Redis(redisUrl, {
-        lazyConnect: true,
-        maxRetriesPerRequest: 2,
-        enableReadyCheck: false,
-      });
-      redisClient.on('error', () => {
-        // Silently degrade to in-memory cache if Redis is unreachable
-      });
-      backend = 'redis';
-    } catch {
-      redisClient = null;
-      backend = 'memory';
-    }
-  }
-
   const keyFor = (k) => `${namespace}:${k}`;
 
-  return {
+  // Kick off lazy connection once if REDIS_URL is configured
+  getRedisClient();
+
+  const currentBackend = () => (isRedisReady() ? 'redis' : 'memory');
+
+  const cache = {
     get backend() {
-      return backend;
+      return currentBackend();
     },
     async get(key) {
-      if (redisClient) {
+      const client = getRedisClient();
+      if (client && isRedisReady()) {
         try {
-          const raw = await redisClient.get(keyFor(key));
+          const raw = await client.get(keyFor(key));
           if (raw !== null) return JSON.parse(raw);
         } catch {
           // Fall back to memory
@@ -50,10 +35,11 @@ function createAppCache({ namespace = 'mv', maxEntries = 500, defaultTtlMs = 5 *
     },
     async set(key, value, ttlMs = defaultTtlMs) {
       memory.set(key, value, ttlMs);
-      if (redisClient) {
+      const client = getRedisClient();
+      if (client && isRedisReady()) {
         try {
           const ttlSec = Math.max(1, Math.ceil(ttlMs / 1000));
-          await redisClient.set(keyFor(key), JSON.stringify(value), 'EX', ttlSec);
+          await client.set(keyFor(key), JSON.stringify(value), 'EX', ttlSec);
         } catch {
           // Keep memory entry
         }
@@ -61,14 +47,25 @@ function createAppCache({ namespace = 'mv', maxEntries = 500, defaultTtlMs = 5 *
     },
     async delete(key) {
       memory.delete(key);
-      if (redisClient) {
-        try { await redisClient.del(keyFor(key)); } catch {}
+      const client = getRedisClient();
+      if (client && isRedisReady()) {
+        try { await client.del(keyFor(key)); } catch {}
       }
     },
     stats() {
-      return { backend, memoryEntries: memory.size };
+      return { backend: currentBackend(), memoryEntries: memory.size };
     },
   };
+
+  registeredCaches.add(cache);
+  return cache;
 }
 
-module.exports = { createAppCache };
+function getActiveCacheBackend() {
+  for (const cache of registeredCaches) {
+    if (cache.backend === 'redis') return 'redis';
+  }
+  return isRedisReady() ? 'redis' : 'memory';
+}
+
+module.exports = { createAppCache, getActiveCacheBackend };

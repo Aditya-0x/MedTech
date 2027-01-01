@@ -58,6 +58,8 @@ function parseJsonResponse(rawText) {
   }
 }
 
+const DEFAULT_PER_MODEL_TIMEOUT_MS = 16000;
+
 /**
  * Call the Gemini REST API (generateContent) for a specific model config.
  */
@@ -71,7 +73,8 @@ async function callGeminiGenerateContent({
   responseMimeType,
   thinkingLevel = 'MEDIUM',
   maxOutputTokens = 32768,
-  timeout = 25000,
+  timeout = DEFAULT_PER_MODEL_TIMEOUT_MS,
+  signal,
 }) {
   const apiKey = getGeminiApiKey();
   const url = `https://generativelanguage.googleapis.com/${apiVersion}/models/${model}:generateContent`;
@@ -107,6 +110,7 @@ async function callGeminiGenerateContent({
       'x-goog-api-key': apiKey,
     },
     timeout,
+    ...(signal ? { signal } : {}),
   });
 
   const blockReason = response.data?.promptFeedback?.blockReason;
@@ -136,11 +140,24 @@ async function callGeminiGenerateContent({
   return text;
 }
 
+function isAbortError(err, signal) {
+  return Boolean(
+    signal?.aborted ||
+    err?.code === 'ERR_CANCELED' ||
+    err?.name === 'AbortError' ||
+    err?.name === 'CanceledError'
+  );
+}
+
 /**
  * Determine whether an error justifies trying the next fallback model.
- * Configuration/auth errors (e.g. missing API key, 401/403, 400) are NOT recoverable.
+ * Configuration/auth errors (e.g. missing API key, 401/403, 400) and aborts are NOT recoverable.
  */
-function isRecoverableGeminiError(err) {
+function isRecoverableGeminiError(err, signal) {
+  if (isAbortError(err, signal)) {
+    return false;
+  }
+
   const msg = err?.response?.data?.error?.message || err?.message || '';
   if (msg.includes('API key') || msg.includes('API_KEY')) {
     return false;
@@ -174,17 +191,39 @@ function isRecoverableGeminiError(err) {
 
 /**
  * Execute a Gemini request across MODEL_CONFIGS, falling back on transient/availability errors.
+ * Keeps total 3-model chain timeout under CloudFront's 60s limit (16s * 3 = 48s max by default).
  */
-async function callWithModelFallback(options, logPrefix = 'Gemini') {
+async function callWithModelFallback(
+  options = {},
+  logPrefix = 'Gemini',
+  { signal: optSignal, perModelTimeoutMs = DEFAULT_PER_MODEL_TIMEOUT_MS } = {}
+) {
   // Validate API key upfront so missing configuration fails fast without cycling fallbacks
   getGeminiApiKey();
+
+  const signal = optSignal || options?.signal;
+  const effectiveTimeout = Math.min(
+    options?.timeout ?? perModelTimeoutMs,
+    perModelTimeoutMs
+  );
 
   let lastError = null;
 
   for (const cfg of MODEL_CONFIGS) {
+    if (signal?.aborted) {
+      const abortErr = new Error('Gemini request aborted');
+      abortErr.code = 'ERR_CANCELED';
+      throw abortErr;
+    }
+
     try {
       console.log(`🤖 ${logPrefix}: Trying ${cfg.model} (${cfg.apiVersion})`);
-      const text = await callGeminiGenerateContent({ ...options, ...cfg });
+      const text = await callGeminiGenerateContent({
+        ...options,
+        ...cfg,
+        timeout: effectiveTimeout,
+        ...(signal ? { signal } : {}),
+      });
       console.log(`✅ ${logPrefix}: ${cfg.model} responded (${text.length} chars)`);
       return { text, model: cfg.model };
     } catch (err) {
@@ -192,7 +231,11 @@ async function callWithModelFallback(options, logPrefix = 'Gemini') {
       const msg = err.response?.data?.error?.message || err.message || '';
       console.warn(`⚠️  ${logPrefix} ${cfg.model} (${cfg.apiVersion}): ${status} — ${msg.slice(0, 80)}`);
 
-      if (isRecoverableGeminiError(err)) {
+      if (isAbortError(err, signal)) {
+        throw err;
+      }
+
+      if (isRecoverableGeminiError(err, signal)) {
         lastError = err;
         continue;
       }

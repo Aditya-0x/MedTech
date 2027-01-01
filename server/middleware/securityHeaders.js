@@ -1,7 +1,7 @@
 const crypto = require('crypto');
 
 /**
- * HIPAA-Compliant Security Headers Middleware
+ * Defense-in-Depth Security Headers Middleware
  * Implements Defense-in-Depth protections by injecting:
  * - Dynamic Content Security Policy (CSP) with cryptographically secure nonces
  * - X-Content-Type-Options: nosniff (Prevents MIME-sniffing)
@@ -20,12 +20,12 @@ function securityHeaders(req, res, next) {
   // 1. Content Security Policy (Strict, modern, and nonce-based to neutralize XSS)
   const cspDirective = [
     `default-src 'self'`,
-    `script-src 'self' 'nonce-${nonce}' 'strict-dynamic' https://accounts.google.com`,
+    `script-src 'self' 'nonce-${nonce}' 'strict-dynamic' https://accounts.google.com https://challenges.cloudflare.com`,
     `style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com`,
     `font-src 'self' https://fonts.gstatic.com`,
-    `img-src 'self' data: blob: https://res.cloudinary.com https://images.unsplash.com https://lh3.googleusercontent.com https://ui-avatars.com https://*.googleusercontent.com`,
-    `connect-src 'self' https://accounts.google.com https://api.mistral.ai https://generativelanguage.googleapis.com https://eutils.ncbi.nlm.nih.gov https://clinicaltrials.gov https://api.fda.gov https://ghoapi.azureedge.net https://odphp.health.gov https://api.olamaps.io`,
-    `frame-src 'self' https://accounts.google.com`,
+    `img-src 'self' data: blob: https://images.unsplash.com https://lh3.googleusercontent.com https://ui-avatars.com https://*.googleusercontent.com`,
+    `connect-src 'self' https://accounts.google.com https://challenges.cloudflare.com https://api.mistral.ai https://generativelanguage.googleapis.com https://eutils.ncbi.nlm.nih.gov https://clinicaltrials.gov https://api.fda.gov https://ghoapi.azureedge.net https://odphp.health.gov https://api.olamaps.io`,
+    `frame-src 'self' https://accounts.google.com https://challenges.cloudflare.com`,
     `frame-ancestors 'none'`,
     `base-uri 'self'`,
     `form-action 'self'`,
@@ -50,7 +50,7 @@ function securityHeaders(req, res, next) {
   // 6. Hard Limit Hardware and Device API Access
   res.setHeader('Permissions-Policy', 'geolocation=(self), camera=(self), microphone=()');
 
-  // 7. Prevent Browser Caching of sensitive endpoint responses (HIPAA standard)
+  // 7. Prevent Browser Caching of sensitive endpoint responses (standard API caching protection)
   if (
     req.path.startsWith('/api/verify') ||
     req.path.startsWith('/api/history') ||

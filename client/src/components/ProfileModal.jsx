@@ -66,14 +66,23 @@ function resizeImageToDataUrl(file) {
   });
 }
 
-export default function ProfileModal({ isOpen, user, onClose, onProfileUpdated }) {
+export default function ProfileModal({ isOpen, user, onClose, onProfileUpdated, onAccountDeleted }) {
   const [name, setName] = useState('');
   const [picture, setPicture] = useState(null);
   const [saving, setSaving] = useState(false);
   const [processingPhoto, setProcessingPhoto] = useState(false);
   const [error, setError] = useState(null);
+  const [exporting, setExporting] = useState(false);
+  const [exportMessage, setExportMessage] = useState(null);
+  const [exportError, setExportError] = useState(null);
+  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [deleteConfirmText, setDeleteConfirmText] = useState('');
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState(null);
   const fileInputRef = useRef(null);
   const nameInputRef = useRef(null);
+
+  const isBusy = saving || deleting;
 
   useEffect(() => {
     if (!isOpen || !user) return;
@@ -82,6 +91,13 @@ export default function ProfileModal({ isOpen, user, onClose, onProfileUpdated }
     setError(null);
     setSaving(false);
     setProcessingPhoto(false);
+    setExporting(false);
+    setExportMessage(null);
+    setExportError(null);
+    setShowDeleteConfirm(false);
+    setDeleteConfirmText('');
+    setDeleting(false);
+    setDeleteError(null);
     const frame = requestAnimationFrame(() => nameInputRef.current?.focus());
     return () => cancelAnimationFrame(frame);
   }, [isOpen, user]);
@@ -89,11 +105,11 @@ export default function ProfileModal({ isOpen, user, onClose, onProfileUpdated }
   useEffect(() => {
     if (!isOpen) return;
     const handleKey = (e) => {
-      if (e.key === 'Escape' && !saving) onClose();
+      if (e.key === 'Escape' && !isBusy) onClose();
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [isOpen, saving, onClose]);
+  }, [isOpen, isBusy, onClose]);
 
   if (!isOpen || !user) return null;
 
@@ -158,12 +174,74 @@ export default function ProfileModal({ isOpen, user, onClose, onProfileUpdated }
     }
   };
 
+  const handleExportData = async () => {
+    if (exporting || deleting) return;
+    setExporting(true);
+    setExportError(null);
+    setExportMessage(null);
+    try {
+      const res = await fetch(`${API_BASE}/auth/export`, {
+        method: 'GET',
+        credentials: 'include',
+      });
+      if (!res.ok) {
+        const data = await parseJsonSafe(res);
+        throw new Error(data.error || 'Could not export your data.');
+      }
+      const rawText = await res.text();
+      let payload = rawText;
+      try {
+        payload = JSON.stringify(JSON.parse(rawText), null, 2);
+      } catch {
+        // Keep raw JSON text if server already formatted or streamed
+      }
+      const blob = new Blob([payload], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'medverify-data-export.json';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      setExportMessage('Your data export (medverify-data-export.json) has been downloaded.');
+    } catch (err) {
+      setExportError(err.message || 'Server error while exporting data.');
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleDeleteAccount = async () => {
+    if (deleting || deleteConfirmText !== 'DELETE') return;
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      const res = await fetch(`${API_BASE}/auth/account`, {
+        method: 'DELETE',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ confirm: 'DELETE' }),
+      });
+      const data = await parseJsonSafe(res);
+      if (!res.ok) {
+        throw new Error(data.error || 'Could not delete your account.');
+      }
+      onAccountDeleted?.();
+      onClose();
+    } catch (err) {
+      setDeleteError(err.message || 'Server error while deleting account.');
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   const initial = (name.trim()?.[0] || user.name?.[0] || 'U').toUpperCase();
 
   return (
     <div
       className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 backdrop-blur-xs p-4 animate-fade-in-up"
-      onClick={() => !saving && onClose()}
+      onClick={() => !isBusy && onClose()}
     >
       <div
         role="dialog"
@@ -186,7 +264,7 @@ export default function ProfileModal({ isOpen, user, onClose, onProfileUpdated }
             <button
               type="button"
               onClick={onClose}
-              disabled={saving}
+              disabled={isBusy}
               aria-label="Close profile dialog"
               className="w-9 h-9 rounded-full hover:bg-black/[0.05] dark:hover:bg-white/[0.08] text-on-surface-variant dark:text-white/65 hover:text-on-surface dark:hover:text-white flex items-center justify-center transition-colors cursor-pointer disabled:opacity-40"
             >
@@ -350,7 +428,7 @@ export default function ProfileModal({ isOpen, user, onClose, onProfileUpdated }
             <button
               type="button"
               onClick={onClose}
-              disabled={saving}
+              disabled={isBusy}
               className="px-5 py-2.5 rounded-full font-ui text-xs font-medium text-on-surface-variant dark:text-white/70 hover:bg-black/[0.05] dark:hover:bg-white/[0.07] transition-colors cursor-pointer disabled:opacity-50"
             >
               Cancel
@@ -358,13 +436,120 @@ export default function ProfileModal({ isOpen, user, onClose, onProfileUpdated }
             <button
               id="save-profile-btn"
               type="submit"
-              disabled={saving || processingPhoto}
+              disabled={isBusy || processingPhoto}
               className="px-6 py-2.5 rounded-full bg-primary text-on-primary font-ui text-xs font-semibold hover:opacity-90 transition-opacity shadow-xs cursor-pointer disabled:opacity-50"
             >
               {saving ? 'Saving...' : 'Save Changes'}
             </button>
           </div>
         </form>
+
+        {/* Account & Privacy (outside profile form so Enter cannot trigger deletion) */}
+        <section
+          aria-labelledby="account-privacy-heading"
+          className="px-6 pb-6 pt-5 border-t border-black/[0.06] dark:border-white/[0.08] flex flex-col gap-3.5"
+        >
+          <div>
+            <h3 id="account-privacy-heading" className="font-ui text-xs font-semibold uppercase tracking-[0.06em] text-on-surface-variant dark:text-white/65">
+              Account &amp; Privacy (Your Data)
+            </h3>
+            <p className="font-ui text-[11px] text-on-surface-variant/75 dark:text-white/50 mt-0.5 leading-relaxed">
+              Exercise your DPDP data rights: download a JSON copy of your account data or permanently delete your account.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              id="export-data-btn"
+              type="button"
+              onClick={handleExportData}
+              disabled={exporting || deleting}
+              className="px-4 py-2 rounded-full bg-black/[0.045] dark:bg-white/[0.07] hover:bg-black/[0.08] dark:hover:bg-white/[0.12] border border-black/[0.06] dark:border-white/[0.08] font-ui text-xs font-medium text-on-surface dark:text-white transition-colors cursor-pointer disabled:opacity-50"
+            >
+              {exporting ? 'Preparing JSON...' : 'Download my data (JSON)'}
+            </button>
+
+            <button
+              id="toggle-delete-account-btn"
+              type="button"
+              onClick={() => {
+                setShowDeleteConfirm((prev) => !prev);
+                setDeleteConfirmText('');
+                setDeleteError(null);
+              }}
+              disabled={deleting || saving}
+              aria-expanded={showDeleteConfirm}
+              className="px-4 py-2 rounded-full bg-rose-500/10 hover:bg-rose-500/18 border border-rose-500/25 font-ui text-xs font-semibold text-rose-700 dark:text-rose-300 transition-colors cursor-pointer disabled:opacity-50"
+            >
+              Delete account
+            </button>
+          </div>
+
+          {exportMessage && (
+            <p role="status" className="font-ui text-xs text-emerald-700 dark:text-primary-fixed">
+              {exportMessage}
+            </p>
+          )}
+          {exportError && (
+            <p role="alert" className="font-ui text-xs text-rose-700 dark:text-rose-300">
+              {exportError}
+            </p>
+          )}
+
+          {showDeleteConfirm && (
+            <div className="rounded-2xl p-4 bg-rose-500/[0.07] dark:bg-rose-500/10 border border-rose-500/25 flex flex-col gap-3">
+              <p className="font-ui text-xs text-rose-800 dark:text-rose-200 leading-relaxed">
+                This permanently deletes your profile, saved reports, and active sessions. This action cannot be undone. Anonymized security audit logs remain without email or name PII for integrity.
+              </p>
+
+              <div className="flex flex-col gap-1.5">
+                <label htmlFor="delete-account-confirm-input" className="font-ui text-[11px] font-semibold text-rose-800 dark:text-rose-200">
+                  Type <span className="font-mono">DELETE</span> to confirm (case-sensitive)
+                </label>
+                <input
+                  id="delete-account-confirm-input"
+                  type="text"
+                  autoComplete="off"
+                  value={deleteConfirmText}
+                  onChange={(e) => setDeleteConfirmText(e.target.value)}
+                  placeholder="DELETE"
+                  disabled={deleting}
+                  className="w-full rounded-xl bg-white/80 dark:bg-black/25 border border-rose-500/30 px-3.5 py-2 font-ui text-xs text-on-surface dark:text-white placeholder:text-on-surface-variant/45 focus:outline-none focus:border-rose-500 disabled:opacity-50"
+                />
+              </div>
+
+              {deleteError && (
+                <p role="alert" className="font-ui text-xs text-rose-700 dark:text-rose-300">
+                  {deleteError}
+                </p>
+              )}
+
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowDeleteConfirm(false);
+                    setDeleteConfirmText('');
+                    setDeleteError(null);
+                  }}
+                  disabled={deleting}
+                  className="px-4 py-1.5 rounded-full font-ui text-xs font-medium text-on-surface-variant dark:text-white/70 hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  id="confirm-delete-account-btn"
+                  type="button"
+                  onClick={handleDeleteAccount}
+                  disabled={deleting || deleteConfirmText !== 'DELETE'}
+                  className="px-4 py-1.5 rounded-full bg-rose-600 hover:bg-rose-700 text-white font-ui text-xs font-semibold transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                >
+                  {deleting ? 'Deleting...' : 'Permanently delete'}
+                </button>
+              </div>
+            </div>
+          )}
+        </section>
       </div>
     </div>
   );

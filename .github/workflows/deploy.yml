@@ -162,11 +162,33 @@ jobs:
         run: cd infrastructure && npm run build
 
       - name: Deploy CDK Stack
+        env:
+          ENABLE_ORIGIN_VERIFY_VAR: ${{ vars.ENABLE_ORIGIN_VERIFY }}
+          ENABLE_REDIS_VAR: ${{ vars.ENABLE_REDIS }}
         run: |
           cd infrastructure
+          ENABLE_ORIGIN_VERIFY="${ENABLE_ORIGIN_VERIFY_VAR:-}"
+          if [ -z "$ENABLE_ORIGIN_VERIFY" ]; then
+            if [ "${{ env.DEPLOY_ENV }}" = "staging" ]; then
+              ENABLE_ORIGIN_VERIFY="true"
+            else
+              ENABLE_ORIGIN_VERIFY="false"
+            fi
+          fi
+          ENABLE_REDIS="${ENABLE_REDIS_VAR:-}"
+          if [ -z "$ENABLE_REDIS" ]; then
+            if [ "${{ env.DEPLOY_ENV }}" = "staging" ]; then
+              ENABLE_REDIS="true"
+            else
+              ENABLE_REDIS="false"
+            fi
+          fi
           npx cdk deploy --require-approval never \
             -c env=${{ env.DEPLOY_ENV }} \
             -c enableCloudFront=${{ vars.ENABLE_CLOUDFRONT || 'true' }} \
+            -c enableOriginVerify="$ENABLE_ORIGIN_VERIFY" \
+            -c enableRedis="$ENABLE_REDIS" \
+            -c adminEmails="${{ vars.ADMIN_EMAILS || '' }}" \
             -c account=${{ secrets.AWS_ACCOUNT_ID }} \
             -c region=${{ env.AWS_REGION }}
 
@@ -276,6 +298,7 @@ jobs:
         env:
           VITE_API_URL: ${{ steps.urls.outputs.vite-api-url }}
           VITE_GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          VITE_TURNSTILE_SITE_KEY: ${{ vars.VITE_TURNSTILE_SITE_KEY || '' }}
 
       - name: Sync static assets to S3
         run: |
@@ -332,9 +355,14 @@ jobs:
 
       - name: Test API health endpoint
         run: |
+          FRONTEND_URL="${{ steps.urls.outputs.frontend-url }}"
           API_URL="${{ steps.urls.outputs.api-url }}"
+          HEALTH_BASE="$API_URL"
+          if [[ "$FRONTEND_URL" == *".cloudfront.net"* ]]; then
+            HEALTH_BASE="$FRONTEND_URL"
+          fi
           for i in {1..10}; do
-            if curl -f -s "$API_URL/health" | grep -q '"status":"ok"'; then
+            if curl -f -s "$HEALTH_BASE/health" | grep -q '"status":"ok"'; then
               echo "✅ API health check passed"
               exit 0
             fi
@@ -373,7 +401,8 @@ jobs:
           if echo "$RESPONSE" | grep -q '"success":true'; then
             echo "✅ Verification endpoint working"
           else
-            echo "⚠️ Verification endpoint returned: $RESPONSE"
+            echo "❌ Verification endpoint returned: $RESPONSE"
+            exit 1
           fi
 
   # ==========================================

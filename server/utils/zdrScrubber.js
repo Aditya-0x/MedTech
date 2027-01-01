@@ -1,18 +1,19 @@
 /**
- * HIPAA-Compliant Zero-Data-Retention (ZDR) Scrubber Utility
+ * Best-Effort Text PHI Redaction Utility
+ * (Safe Harbor-inspired pattern scrubber; not HIPAA-certified and does not scrub images prior to OCR)
  *
  * Programmatically screens and sanitizes clinical text inputs to detect, mask,
- * and redact the 18 Safe Harbor HIPAA identifiers (Protected Health Information)
- * plus Indian ABHA / phone identifiers before any payload exits to external AI APIs.
+ * and redact common identifiers inspired by the 18 Safe Harbor categories
+ * plus Indian ABHA / phone patterns before text payloads exit to external AI APIs.
  *
- * Reference: 45 CFR § 164.514(b)(2) - Safe Harbor Method
+ * Reference (non-certification): 45 CFR § 164.514(b)(2) - Safe Harbor Method
  */
 class ZDPHIScrubber {
   constructor() {
     const monthNames =
       '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)';
 
-    // Compiled Regular Expressions for HIPAA Safe Harbor & ABDM Identifiers
+    // Compiled Regular Expressions for Safe Harbor-inspired & ABDM-style Identifier Patterns
     this.patterns = {
       // 1. URLs (run FIRST so query params / paths with numbers aren't partially masked)
       url: /https?:\/\/(?:www\.)?[-a-zA-Z0-9@:%._+~#=]{1,256}\.[a-zA-Z0-9()]{1,6}\b(?:[-a-zA-Z0-9()@:%_+.~#?&//=]*)/gi,
@@ -48,7 +49,7 @@ class ZDPHIScrubber {
       ),
       isoDate: /\b(?:19|20)\d{2}[-/](?:0?[1-9]|1[0-2])[-/](?:0?[1-9]|[12]\d|3[01])\b/g,
 
-      // 10. Ages > 89 (HIPAA Safe Harbor requires aggregating ages 90+)
+      // 10. Ages > 89 (Safe Harbor-inspired aggregation of ages 90+)
       ageOver89: /\b(?:(?:age(?:d)?\s*[:#-]?\s*)(?:9\d|1[0-2]\d)|(?:9\d|1[0-2]\d)[-\s]?(?:years?[-\s]?old|yrs?[-\s]?old|y\/o|yo))\b/gi,
 
       // 11. Street Addresses & Micro-locations (US and Indian street formats)
@@ -127,7 +128,7 @@ class ZDPHIScrubber {
   /**
    * Main scrub method to mask PHI
    * @param {string} text - Raw clinical diagnostic input
-   * @returns {string} - Fully redacted, HIPAA-compliant safe string
+   * @returns {string} - Redacted text string (best-effort pattern scrubbing; not HIPAA-certified)
    */
   scrub(text) {
     if (!text || typeof text !== 'string') return '';

@@ -6,10 +6,26 @@ import SessionsPanel from './SessionsPanel';
 import Tooltip from './Tooltip';
 
 const VERDICT_PILLS = {
-  TRUE: { label: 'TRUE', color: '#006b58', bg: 'rgba(0, 107, 88, 0.12)' },
-  FALSE: { label: 'FALSE', color: '#ba1a1a', bg: 'rgba(186, 26, 26, 0.12)' },
-  MISLEADING: { label: 'MISLEADING', color: '#9a5b00', bg: 'rgba(255, 171, 64, 0.16)' },
-  UNVERIFIED: { label: 'UNVERIFIED', color: '#50453e', bg: 'rgba(104, 92, 85, 0.12)' },
+  TRUE: {
+    label: 'TRUE',
+    badgeClass: 'text-emerald-800 dark:text-emerald-200 bg-emerald-500/12 border-emerald-600/25 dark:border-emerald-400/30',
+    textClass: 'text-emerald-800 dark:text-emerald-200',
+  },
+  FALSE: {
+    label: 'FALSE',
+    badgeClass: 'text-rose-800 dark:text-rose-200 bg-rose-500/12 border-rose-600/25 dark:border-rose-400/30',
+    textClass: 'text-rose-800 dark:text-rose-200',
+  },
+  MISLEADING: {
+    label: 'MISLEADING',
+    badgeClass: 'text-amber-800 dark:text-amber-200 bg-amber-500/15 border-amber-600/30 dark:border-amber-400/30',
+    textClass: 'text-amber-800 dark:text-amber-200',
+  },
+  UNVERIFIED: {
+    label: 'UNVERIFIED',
+    badgeClass: 'text-on-surface-variant dark:text-stone-200 bg-stone-500/12 border-stone-500/25 dark:border-stone-400/30',
+    textClass: 'text-on-surface-variant dark:text-stone-200',
+  },
 };
 
 const VERDICT_FILTERS = ['ALL', 'TRUE', 'FALSE', 'MISLEADING', 'UNVERIFIED'];
@@ -58,12 +74,12 @@ export default function Dashboard({ isAuthenticated = true, onSelectReport, onNa
   // Keep filters, sort order, and page deep-linkable in URL query parameters
   useEffect(() => {
     const params = new URLSearchParams();
-    if (debouncedQuery) params.set('q', searchInput.trim());
+    if (debouncedQuery) params.set('q', debouncedQuery);
     if (verdictFilter !== 'ALL') params.set('verdict', verdictFilter);
     if (sortBy !== 'newest') params.set('sort', sortBy);
     if (!hasClientFilter && page > 1) params.set('page', String(page));
     setSearchParams(params, { replace: true });
-  }, [debouncedQuery, searchInput, verdictFilter, sortBy, page, hasClientFilter, setSearchParams]);
+  }, [debouncedQuery, verdictFilter, sortBy, page, hasClientFilter, setSearchParams]);
 
   const fetchHistory = useCallback(async () => {
     if (!isAuthenticated) {
@@ -132,7 +148,7 @@ export default function Dashboard({ isAuthenticated = true, onSelectReport, onNa
     setHistory((prev) => prev.filter((item) => item.id !== id));
 
     try {
-      const res = await fetch(`${API_BASE}/history/${id}`, {
+      const res = await fetch(`${API_BASE}/history/${encodeURIComponent(id)}`, {
         method: 'DELETE',
         credentials: 'include',
       });
@@ -179,7 +195,11 @@ export default function Dashboard({ isAuthenticated = true, onSelectReport, onNa
     URL.revokeObjectURL(url);
   };
 
-  const csvCell = (val) => `"${String(val ?? '').replace(/"/g, '""')}"`;
+  const csvCell = (val) => {
+    const str = String(val ?? '');
+    const safe = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+    return `"${safe.replace(/"/g, '""')}"`;
+  };
 
   const handleBulkExportJson = (items) => {
     const payload = items.map((item) => ({
@@ -225,17 +245,23 @@ export default function Dashboard({ isAuthenticated = true, onSelectReport, onNa
     const failed = [];
     const deleted = new Set();
 
-    for (const id of ids) {
-      try {
-        const res = await fetch(`${API_BASE}/history/${id}`, {
-          method: 'DELETE',
-          credentials: 'include',
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        deleted.add(id);
-      } catch {
-        failed.push(id);
-      }
+    const BATCH_SIZE = 5;
+    for (let i = 0; i < ids.length; i += BATCH_SIZE) {
+      const batch = ids.slice(i, i + BATCH_SIZE);
+      await Promise.all(
+        batch.map(async (id) => {
+          try {
+            const res = await fetch(`${API_BASE}/history/${encodeURIComponent(id)}`, {
+              method: 'DELETE',
+              credentials: 'include',
+            });
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            deleted.add(id);
+          } catch {
+            failed.push(id);
+          }
+        })
+      );
     }
 
     if (deleted.size > 0) {
@@ -394,6 +420,11 @@ export default function Dashboard({ isAuthenticated = true, onSelectReport, onNa
           </Tooltip>
         </div>
       </div>
+
+      <p className="font-ui text-xs text-on-surface-variant/80 -mt-3 mb-6">
+        Export your account data as JSON or permanently delete your account anytime under{' '}
+        <span className="font-semibold text-on-surface">Edit Profile</span>.
+      </p>
 
       {showSessions && <SessionsPanel onCurrentSessionRevoked={onLogout} />}
 
@@ -572,13 +603,12 @@ export default function Dashboard({ isAuthenticated = true, onSelectReport, onNa
                           className="accent-primary w-3.5 h-3.5 cursor-pointer shrink-0"
                         />
                         <span
-                          className="font-body text-xs font-bold tracking-wider px-3 py-1 rounded-full border"
-                          style={{ color: pill.color, backgroundColor: pill.bg, borderColor: `${pill.color}40` }}
+                          className={`font-body text-xs font-bold tracking-wider px-3 py-1 rounded-full border ${pill.badgeClass}`}
                         >
                           {pill.label}
                         </span>
                       </div>
-                      <span className="font-body text-xs font-semibold tabular-nums" style={{ color: pill.color }}>
+                      <span className={`font-body text-xs font-semibold tabular-nums ${pill.textClass}`}>
                         {confidence}% Conf.
                       </span>
                     </div>

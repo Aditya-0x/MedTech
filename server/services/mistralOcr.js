@@ -14,10 +14,73 @@ function getFilenameForMime(mimeType) {
   return MIME_TO_FILENAME[(mimeType || '').toLowerCase()] || 'screenshot.jpg';
 }
 
+const OCR_PRIMARY_BUDGET_MS = 18000;
+const OCR_UPLOAD_TIMEOUT_MS = 8000;
+const OCR_CLEANUP_TIMEOUT_MS = 3000;
+const OCR_CLEANUP_RETRY_DELAY_MS = 250;
+const PIXTRAL_TIMEOUT_MS = 18000;
+const GEMINI_VISION_TIMEOUT_MS = 15000;
+const TOTAL_OCR_BUDGET_MS = 51000; // 18s OCR + 18s Pixtral + 15s Gemini (< 55s)
+
+function isAbortError(err, signal) {
+  return Boolean(
+    signal?.aborted ||
+    err?.code === 'ERR_CANCELED' ||
+    err?.name === 'AbortError' ||
+    err?.name === 'CanceledError'
+  );
+}
+
+function throwIfAborted(signal) {
+  if (signal?.aborted) {
+    const err = new Error('OCR request aborted');
+    err.code = 'ERR_CANCELED';
+    throw err;
+  }
+}
+
+function createDeadlineSignal(parentSignal, timeoutMs) {
+  const controller = new AbortController();
+  let timer = null;
+  const onParentAbort = () => controller.abort(parentSignal.reason);
+
+  if (parentSignal) {
+    if (parentSignal.aborted) {
+      controller.abort(parentSignal.reason);
+    } else {
+      parentSignal.addEventListener('abort', onParentAbort, { once: true });
+    }
+  }
+
+  if (timeoutMs > 0 && !controller.signal.aborted) {
+    timer = setTimeout(() => {
+      const err = new Error('OCR fallback deadline exceeded');
+      err.code = 'ECONNABORTED';
+      controller.abort(err);
+    }, timeoutMs);
+    if (typeof timer.unref === 'function') {
+      timer.unref();
+    }
+  }
+
+  const cleanup = () => {
+    if (timer) clearTimeout(timer);
+    if (parentSignal) {
+      parentSignal.removeEventListener('abort', onParentAbort);
+    }
+  };
+
+  return { signal: controller.signal, cleanup };
+}
+
 /**
  * Secondary fallback: Use Google Gemini Multimodal Vision API to extract text from image
  */
-async function extractTextViaGemini(base64Image, mimeType) {
+async function extractTextViaGemini(base64Image, mimeType, signal, remainingBudgetMs = GEMINI_VISION_TIMEOUT_MS) {
+  throwIfAborted(signal);
+  const perModelTimeoutMs = Math.max(1000, Math.min(GEMINI_VISION_TIMEOUT_MS, remainingBudgetMs));
+  const deadline = createDeadlineSignal(signal, remainingBudgetMs);
+
   try {
     const { text } = await callWithModelFallback(
       {
@@ -34,23 +97,40 @@ async function extractTextViaGemini(base64Image, mimeType) {
         ],
         thinkingLevel: 'LOW',
         maxOutputTokens: 32768,
-        timeout: 25000,
+        timeout: perModelTimeoutMs,
       },
-      'OCR Gemini Fallback'
+      'OCR Gemini Fallback',
+      { signal: deadline.signal, perModelTimeoutMs }
     );
     return text.trim();
   } catch (err) {
+    if (isAbortError(err, signal)) {
+      throw err;
+    }
     throw new Error(`All OCR options (Mistral and Gemini fallback) failed. Last error: ${err.message}`);
+  } finally {
+    deadline.cleanup();
   }
 }
 
 /**
- * Extracts text from an image buffer using Mistral OCR API (mistral-ocr-latest) with Pixtral & Gemini fallbacks
+ * Extracts text from an image buffer using Mistral OCR API (mistral-ocr-latest)
+ * with Pixtral and Gemini Vision fallbacks.
+ *
+ * Privacy notice: raw image bytes are sent unredacted to third-party OCR/vision
+ * providers (Mistral and, on fallback, Google Gemini) unless the image is
+ * cropped or redacted client-side before upload.
+ *
  * @param {Buffer} imageBuffer - Image file buffer
  * @param {string} mimeType - e.g. 'image/jpeg'
+ * @param {Object} [options]
+ * @param {AbortSignal} [options.signal] - Optional abort signal
  * @returns {Promise<string>} - Extracted text
  */
-async function extractTextFromImage(imageBuffer, mimeType = 'image/jpeg') {
+async function extractTextFromImage(imageBuffer, mimeType = 'image/jpeg', { signal } = {}) {
+  const startTime = Date.now();
+  throwIfAborted(signal);
+
   const base64Image = imageBuffer.toString('base64');
   const mistralApiKey = process.env.MISTRAL_API_KEY;
 
@@ -58,7 +138,7 @@ async function extractTextFromImage(imageBuffer, mimeType = 'image/jpeg') {
     const dataUri = `data:${mimeType};base64,${base64Image}`;
     let fileId = null;
 
-    // 1. Try Mistral OCR primary flow
+    // 1. Try Mistral OCR primary flow (upload + OCR capped at 18s combined)
     try {
       const formData = new FormData();
       formData.append('file', imageBuffer, {
@@ -76,7 +156,8 @@ async function extractTextFromImage(imageBuffer, mimeType = 'image/jpeg') {
             'Authorization': `Bearer ${mistralApiKey}`,
             ...formData.getHeaders()
           },
-          timeout: 20000
+          timeout: OCR_UPLOAD_TIMEOUT_MS,
+          ...(signal ? { signal } : {})
         }
       );
 
@@ -85,6 +166,9 @@ async function extractTextFromImage(imageBuffer, mimeType = 'image/jpeg') {
         throw new Error('Failed to obtain file ID from Mistral Files storage');
       }
       console.log(`✅ File uploaded to Mistral. ID: ${fileId}`);
+
+      throwIfAborted(signal);
+      const ocrTimeout = Math.max(1000, OCR_PRIMARY_BUDGET_MS - (Date.now() - startTime));
 
       console.log(`🔍 Processing OCR on file ID: ${fileId}...`);
       const response = await axios.post(
@@ -101,7 +185,8 @@ async function extractTextFromImage(imageBuffer, mimeType = 'image/jpeg') {
             'Authorization': `Bearer ${mistralApiKey}`,
             'Content-Type': 'application/json'
           },
-          timeout: 25000
+          timeout: ocrTimeout,
+          ...(signal ? { signal } : {})
         }
       );
 
@@ -118,6 +203,9 @@ async function extractTextFromImage(imageBuffer, mimeType = 'image/jpeg') {
 
       console.log('⚠️ Mistral primary OCR returned empty text. Falling back to Pixtral chat...');
     } catch (err) {
+      if (isAbortError(err, signal)) {
+        throw err;
+      }
       console.error('❌ Mistral OCR primary workflow error:', err.response?.data || err.message);
     } finally {
       if (fileId) {
@@ -125,24 +213,36 @@ async function extractTextFromImage(imageBuffer, mimeType = 'image/jpeg') {
       }
     }
 
+    throwIfAborted(signal);
+
     // 2. Try Mistral Pixtral vision chat completions
     try {
       console.log('🔄 Trying Mistral Pixtral Vision chat completions fallback...');
-      const pixtralText = await extractTextViaChat(dataUri, mistralApiKey);
+      const pixtralText = await extractTextViaChat(dataUri, mistralApiKey, signal);
       if (pixtralText && pixtralText.trim()) {
         return pixtralText.trim();
       }
     } catch (err) {
+      if (isAbortError(err, signal)) {
+        throw err;
+      }
       console.error('❌ Mistral Pixtral Vision chat fallback error:', err.response?.data || err.message);
     }
   } else {
     console.warn('⚠️ MISTRAL_API_KEY not configured. Skipping Mistral OCR and using Gemini Vision fallback.');
   }
 
+  throwIfAborted(signal);
+
+  const remainingBudgetMs = TOTAL_OCR_BUDGET_MS - (Date.now() - startTime);
+  if (remainingBudgetMs <= 0) {
+    throw new Error('OCR timeout: total budget exceeded before Gemini fallback.');
+  }
+
   // 3. Try Google Gemini Vision API fallback
   try {
     console.log('🔄 Trying Google Gemini Vision API fallback...');
-    const geminiText = await extractTextViaGemini(base64Image, mimeType);
+    const geminiText = await extractTextViaGemini(base64Image, mimeType, signal, remainingBudgetMs);
     if (geminiText && geminiText.trim()) {
       return geminiText.trim();
     }
@@ -154,31 +254,85 @@ async function extractTextFromImage(imageBuffer, mimeType = 'image/jpeg') {
   throw new Error('All OCR methods failed to extract text from the image.');
 }
 
-/**
- * Clean up temporary files in Mistral storage
- */
-async function cleanupMistralFile(fileId, apiKey = process.env.MISTRAL_API_KEY) {
-  if (!fileId || !apiKey) return;
-  try {
-    await axios.delete(
-      `https://api.mistral.ai/v1/files/${fileId}`,
-      {
-        headers: {
-          'Authorization': `Bearer ${apiKey}`
-        },
-        timeout: 10000
-      }
-    );
-    console.log(`🗑️ Successfully deleted temporary Mistral file: ${fileId}`);
-  } catch (deleteErr) {
-    console.warn(`⚠️ Failed to clean up temporary file ${fileId} in Mistral storage:`, deleteErr.message);
+function isTransientCleanupError(err) {
+  const status = err?.response?.status;
+  if (typeof status === 'number') {
+    return status === 429 || (status >= 500 && status <= 599);
   }
+  return true;
+}
+
+function delayMs(ms) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    if (typeof timer.unref === 'function') {
+      timer.unref();
+    }
+  });
+}
+
+/**
+ * Clean up temporary files in Mistral storage.
+ * Intentionally ignores the caller's abort signal so aborted user requests do
+ * not leak already-uploaded files; uses a standalone AbortSignal.timeout per
+ * attempt and retries once on transient errors.
+ *
+ * @param {string} fileId - Mistral file ID to delete
+ * @param {string} [apiKey] - Mistral API key
+ * @param {AbortSignal} [_signal] - Ignored to prevent aborting cleanup
+ */
+async function cleanupMistralFile(fileId, apiKey = process.env.MISTRAL_API_KEY, _signal) {
+  if (!fileId || !apiKey) return;
+
+  const maxAttempts = 2;
+  let lastErr = null;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      await axios.delete(
+        `https://api.mistral.ai/v1/files/${fileId}`,
+        {
+          headers: {
+            'Authorization': `Bearer ${apiKey}`
+          },
+          timeout: OCR_CLEANUP_TIMEOUT_MS,
+          signal: AbortSignal.timeout(OCR_CLEANUP_TIMEOUT_MS),
+        }
+      );
+      console.log(`🗑️ Successfully deleted temporary Mistral file: ${fileId}`);
+      return;
+    } catch (deleteErr) {
+      lastErr = deleteErr;
+      const status = deleteErr?.response?.status;
+      if (status === 404) {
+        console.log(`ℹ️ Temporary Mistral file already deleted (404): ${fileId}`);
+        return;
+      }
+
+      if (attempt < maxAttempts && isTransientCleanupError(deleteErr)) {
+        await delayMs(OCR_CLEANUP_RETRY_DELAY_MS);
+        continue;
+      }
+      break;
+    }
+  }
+
+  console.error(JSON.stringify({
+    event: 'mistral_file_cleanup_failed',
+    fileId,
+    attempts: lastErr && isTransientCleanupError(lastErr) ? maxAttempts : 1,
+    status: lastErr?.response?.status ?? null,
+    code: lastErr?.code ?? lastErr?.name ?? null,
+    message: lastErr?.message ?? 'Unknown deletion error',
+    timestamp: new Date().toISOString(),
+  }));
 }
 
 /**
  * Fallback: Use Mistral vision chat to extract text from image
  */
-async function extractTextViaChat(dataUri, apiKey = process.env.MISTRAL_API_KEY) {
+async function extractTextViaChat(dataUri, apiKey = process.env.MISTRAL_API_KEY, signal) {
+  throwIfAborted(signal);
   const response = await axios.post(
     'https://api.mistral.ai/v1/chat/completions',
     {
@@ -205,7 +359,8 @@ async function extractTextViaChat(dataUri, apiKey = process.env.MISTRAL_API_KEY)
         'Authorization': `Bearer ${apiKey}`,
         'Content-Type': 'application/json'
       },
-      timeout: 25000
+      timeout: PIXTRAL_TIMEOUT_MS,
+      ...(signal ? { signal } : {})
     }
   );
 
@@ -222,4 +377,4 @@ async function extractTextViaChat(dataUri, apiKey = process.env.MISTRAL_API_KEY)
   return '';
 }
 
-module.exports = { extractTextFromImage };
+module.exports = { extractTextFromImage, cleanupMistralFile };

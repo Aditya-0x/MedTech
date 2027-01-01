@@ -6,6 +6,7 @@ import ClaimInput from './ClaimInput';
 import { DockedPromptShell, InlineThinkingLine, UserPromptBubble } from './ConversationTurn';
 import { ExternalArrowIcon, PhoneIcon, PinIcon, ShieldAlertIcon } from './GlassPrimitives';
 import Tooltip from './Tooltip';
+import TurnstileWidget, { isTurnstileEnabled } from './TurnstileWidget';
 
 const TRUMEDS_TABS = ['overview', 'savings', 'pharmacies'];
 
@@ -22,13 +23,249 @@ function isSafeHttpUrl(url) {
   return typeof url === 'string' && /^https?:\/\//i.test(url.trim());
 }
 
-function TruMedsResponseBlock({ data, theme, gpsAddress }) {
+const PHARMACY_INTENT_REGEX = /\b(pharmac(?:y|ies)|chemist(?:s)?|medical\s+store(?:s)?|drug\s*store(?:s)?|jan\s*aushadhi|davadost|zeelab|medplus|apollo\s+pharmacy|where\s+(?:can|to)\s+(?:i\s+)?(?:buy|get|find)\s+(?:this|it|generic|medicine))\b/i;
+
+function isValidMedicineReport(report) {
+  if (!report || typeof report !== 'object') return false;
+  const g = typeof report.genericName === 'string' ? report.genericName.trim().toLowerCase() : '';
+  return Boolean(g && !g.includes('not applicable') && !g.includes('unknown') && !g.includes('not a medicine'));
+}
+
+function TruMedsPharmacyList({ pharmacies, filter = 'all' }) {
+  const hasPhoneEntry = (shop) => {
+    const rawPhone = typeof shop.phone === 'string' ? shop.phone.trim() : '';
+    const sanitizedTel = rawPhone.replace(/[^\d+]/g, '');
+    return Boolean(rawPhone && rawPhone !== 'Call not listed' && sanitizedTel);
+  };
+  const visible = pharmacies.filter((shop) => {
+    if (filter === 'partners') return Boolean(shop.isPartner);
+    if (filter === 'phone') return hasPhoneEntry(shop);
+    return true;
+  });
+
+  if (visible.length === 0) {
+    return (
+      <p className="py-3 font-body text-sm text-on-surface-variant dark:text-white/60">
+        {pharmacies.length > 0
+          ? 'No pharmacies match the selected filter.'
+          : 'No pharmacies found within the current search radius.'}
+      </p>
+    );
+  }
+
+  return (
+    <div className="flex flex-col divide-y divide-black/[0.06] dark:divide-white/[0.08]">
+      {visible.map((shop) => {
+        const rawPhone = typeof shop.phone === 'string' ? shop.phone.trim() : '';
+        const sanitizedTel = rawPhone.replace(/[^\d+]/g, '');
+        const hasPhone = Boolean(rawPhone && rawPhone !== 'Call not listed' && sanitizedTel);
+        const hasCoords =
+          shop.latitude !== null &&
+          shop.latitude !== undefined &&
+          shop.longitude !== null &&
+          shop.longitude !== undefined;
+        const fallbackMapUrl = hasCoords
+          ? `https://www.google.com/maps/search/?api=1&query=${shop.latitude},${shop.longitude}`
+          : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${shop.name || 'Pharmacy'} ${shop.address || ''}`.trim())}`;
+        const directionsUrl = isSafeHttpUrl(shop.website) ? shop.website : fallbackMapUrl;
+
+        return (
+          <div key={shop.id} className="py-4 first:pt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2 mb-1">
+                <span className="font-ui text-sm font-semibold text-on-surface dark:text-white">
+                  {shop.name}
+                </span>
+                <span className="font-ui text-xs text-primary dark:text-primary-fixed font-medium tabular-nums">
+                  {shop.distanceKm} km
+                </span>
+                {shop.isPartner && (
+                  <span className="px-2 py-0.5 rounded-full bg-emerald-500/12 border border-emerald-500/25 font-ui text-[10px] font-semibold uppercase text-emerald-800 dark:text-primary-fixed">
+                    Savings Partner
+                  </span>
+                )}
+              </div>
+              <p className="font-body text-xs text-on-surface-variant dark:text-white/60 flex items-start gap-1.5">
+                <PinIcon className="w-3.5 h-3.5 mt-0.5 shrink-0 opacity-70" />
+                <span className="line-clamp-2">{shop.address}</span>
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              {hasPhone && (
+                <a
+                  href={`tel:${sanitizedTel}`}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full font-ui text-xs font-medium bg-black/[0.045] dark:bg-white/[0.07] hover:bg-black/[0.08] dark:hover:bg-white/[0.12] text-on-surface dark:text-white transition-colors"
+                  title={rawPhone}
+                >
+                  <PhoneIcon />
+                  <span>Call</span>
+                </a>
+              )}
+              <a
+                href={directionsUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full font-ui text-xs font-semibold bg-primary/12 dark:bg-primary-fixed/15 hover:bg-primary/20 dark:hover:bg-primary-fixed/22 text-primary dark:text-primary-fixed transition-colors"
+              >
+                <span>Directions</span>
+                <ExternalArrowIcon />
+              </a>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function TruMedsFollowupBlock({ data, medicineLabel }) {
+  const [copied, setCopied] = useState(false);
+  const answer = typeof data?.answer === 'string' ? data.answer : '';
+  const keyPoints = Array.isArray(data?.keyPoints) ? data.keyPoints : [];
+  const warnings = Array.isArray(data?.warnings) ? data.warnings : [];
+
+  const handleCopy = () => {
+    const text = [
+      answer,
+      keyPoints.length > 0 ? keyPoints.map((p) => `- ${p}`).join('\n') : '',
+      warnings.length > 0 ? `Precautions: ${warnings.join(' ')}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+    navigator.clipboard?.writeText(text).catch(() => {});
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1600);
+  };
+
+  return (
+    <article className="w-full flex flex-col gap-4 text-left animate-fade-in-up">
+      <div className="flex items-center justify-between gap-2">
+        <span className="font-ui text-xs text-on-surface-variant dark:text-white/60">
+          <span className="font-semibold text-primary dark:text-primary-fixed">Follow-up</span>
+          {medicineLabel ? ` · ${medicineLabel}` : ''}
+        </span>
+        <button
+          type="button"
+          onClick={handleCopy}
+          className="px-3 py-1 rounded-full font-ui text-[11.5px] font-medium text-on-surface-variant dark:text-white/60 hover:text-on-surface dark:hover:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
+        >
+          {copied ? 'Copied' : 'Copy'}
+        </button>
+      </div>
+
+      <p className="font-body text-[15px] sm:text-base text-on-surface/85 dark:text-white/80 leading-relaxed max-w-[66ch]">
+        {answer}
+      </p>
+
+      {keyPoints.length > 0 && (
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-4 border-t border-black/[0.06] dark:border-white/[0.08]">
+          {keyPoints.slice(0, 3).map((point, idx) => (
+            <div key={idx} className="flex flex-col gap-1">
+              <span className="font-ui text-[11px] font-semibold text-primary dark:text-primary-fixed tabular-nums">
+                0{idx + 1}
+              </span>
+              <p className="font-body text-xs sm:text-[13px] text-on-surface-variant dark:text-white/70 leading-relaxed">
+                {point}
+              </p>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {warnings.length > 0 && (
+        <div className="pt-3 border-t border-rose-500/20 flex items-start gap-2.5 text-rose-700 dark:text-rose-300">
+          <ShieldAlertIcon className="w-4 h-4 mt-0.5 shrink-0" />
+          <p className="font-body text-xs sm:text-[13px] leading-relaxed">
+            {warnings.join(' ')}
+          </p>
+        </div>
+      )}
+    </article>
+  );
+}
+
+function TruMedsPharmacyBlock({ data, gpsStatus, onRequestLocation }) {
+  const [pharmacyFilter, setPharmacyFilter] = useState('all');
+  const pharmacyList = Array.isArray(data?.pharmacies) ? data.pharmacies : [];
+  const partnerCount = pharmacyList.filter((shop) => Boolean(shop.isPartner)).length;
+  const phoneCount = pharmacyList.filter((shop) => {
+    const rawPhone = typeof shop.phone === 'string' ? shop.phone.trim() : '';
+    return Boolean(rawPhone && rawPhone !== 'Call not listed' && rawPhone.replace(/[^\d+]/g, ''));
+  }).length;
+
+  return (
+    <article className="w-full flex flex-col gap-4 text-left animate-fade-in-up">
+      <div className="font-ui text-xs font-semibold text-primary dark:text-primary-fixed">
+        Nearby Pharmacies
+      </div>
+      {data?.answer && (
+        <p className="font-body text-[15px] text-on-surface/85 dark:text-white/80 leading-relaxed max-w-[66ch]">
+          {data.answer}
+        </p>
+      )}
+
+      {data?.needsLocation ? (
+        <div>
+          <button
+            type="button"
+            onClick={onRequestLocation}
+            disabled={gpsStatus === 'checking'}
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-primary text-on-primary font-ui text-xs sm:text-sm font-semibold hover:opacity-90 transition-opacity shadow-xs cursor-pointer disabled:opacity-60"
+          >
+            <PinIcon className="w-4 h-4" />
+            <span>{gpsStatus === 'checking' ? 'Locating...' : 'Share location & search'}</span>
+          </button>
+          <p className="mt-2 font-ui text-[11px] text-on-surface-variant/65 dark:text-white/45">
+            Optional: shares browser coordinates with Ola Maps / OpenStreetMap to locate nearby chemists.
+          </p>
+        </div>
+      ) : (
+        <>
+          {pharmacyList.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter pharmacies">
+              {[
+                { id: 'all', label: `All (${pharmacyList.length})` },
+                { id: 'partners', label: `Savings Partners (${partnerCount})` },
+                { id: 'phone', label: `Has Phone (${phoneCount})` },
+              ].map((opt) => {
+                const active = pharmacyFilter === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setPharmacyFilter(opt.id)}
+                    className={`px-3 py-1 rounded-full font-ui text-xs font-medium transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-primary text-on-primary'
+                        : 'bg-black/[0.04] dark:bg-white/[0.06] text-on-surface-variant dark:text-white/65 hover:text-on-surface dark:hover:text-white'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          <TruMedsPharmacyList pharmacies={pharmacyList} filter={pharmacyFilter} />
+        </>
+      )}
+    </article>
+  );
+}
+
+function TruMedsResponseBlock({ data, theme, gpsAddress, gpsStatus, onRequestLocation }) {
   const [searchParams, setSearchParams] = useSearchParams();
-  const initialTab = TRUMEDS_TABS.includes(searchParams.get('tab'))
-    ? searchParams.get('tab')
-    : 'overview';
+  const tabParam = searchParams.get('tab');
+  const initialTab = TRUMEDS_TABS.includes(tabParam) ? tabParam : 'overview';
   const [activeTab, setActiveTab] = useState(initialTab);
   const [pharmacyFilter, setPharmacyFilter] = useState('all'); // 'all' | 'partners' | 'phone'
+
+  useEffect(() => {
+    const nextTab = TRUMEDS_TABS.includes(tabParam) ? tabParam : 'overview';
+    setActiveTab((prev) => (prev === nextTab ? prev : nextTab));
+  }, [tabParam]);
 
   const handleTabChange = (tabId) => {
     setActiveTab(tabId);
@@ -210,14 +447,14 @@ function TruMedsResponseBlock({ data, theme, gpsAddress }) {
         <div className="flex flex-col gap-5 pt-2 animate-fade-in-up">
           {brandPrice > 0 && genericPrice > 0 ? (
             <div className="flex flex-col gap-3.5 max-w-lg font-ui">
-              <div className="flex items-center justify-between text-xs sm:text-sm">
-                <span className="text-on-surface-variant dark:text-white/70">Estimated Savings per strip of 10</span>
-                <span className="font-semibold text-primary dark:text-primary-fixed tabular-nums">Save {savingsPct}%</span>
+              <div className="flex items-center justify-between gap-2 text-xs sm:text-sm">
+                <span className="text-on-surface-variant dark:text-white/70">AI-estimated savings per strip of 10</span>
+                <span className="font-semibold text-primary dark:text-primary-fixed tabular-nums shrink-0">Save {savingsPct}%</span>
               </div>
 
               <div>
                 <div className="flex justify-between text-xs mb-1.5">
-                  <span className="text-on-surface-variant dark:text-white/65">Brand Name Avg</span>
+                  <span className="text-on-surface-variant dark:text-white/65">Brand Name Avg (indicative)</span>
                   <span className="font-semibold text-rose-700 dark:text-rose-300 tabular-nums">
                     {formatCurrency(brandPrice, { currency: 'INR', minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                   </span>
@@ -229,7 +466,7 @@ function TruMedsResponseBlock({ data, theme, gpsAddress }) {
 
               <div>
                 <div className="flex justify-between text-xs mb-1.5">
-                  <span className="text-on-surface-variant dark:text-white/65">Generic Estimate</span>
+                  <span className="text-on-surface-variant dark:text-white/65">Generic Estimate (indicative)</span>
                   <span className="font-semibold text-primary dark:text-primary-fixed tabular-nums">
                     {formatCurrency(genericPrice, { currency: 'INR', minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                   </span>
@@ -241,10 +478,14 @@ function TruMedsResponseBlock({ data, theme, gpsAddress }) {
                   />
                 </div>
               </div>
+
+              <p className="font-body text-[11px] sm:text-xs text-on-surface-variant/80 dark:text-white/60 leading-relaxed">
+                AI-estimated indicative INR benchmark (not official NPPA / Jan Aushadhi MRP). Always confirm current prices with a licensed pharmacist.
+              </p>
             </div>
           ) : (
             <p className="font-body text-sm text-on-surface-variant dark:text-white/70">
-              Retail MRP benchmarks were not returned for this formulation. Ask a nearby Jan Aushadhi Kendra or chemist for current pricing.
+              AI-estimated indicative INR benchmarks (not official NPPA / Jan Aushadhi MRP) were not returned for this formulation. Ask a nearby Jan Aushadhi Kendra or licensed pharmacist for current pricing.
             </p>
           )}
 
@@ -297,76 +538,38 @@ function TruMedsResponseBlock({ data, theme, gpsAddress }) {
             </div>
           )}
 
-          <div className="flex flex-col divide-y divide-black/[0.06] dark:divide-white/[0.08]">
           {visiblePharmacies.length > 0 ? (
-            visiblePharmacies.map((shop) => {
-              const rawPhone = typeof shop.phone === 'string' ? shop.phone.trim() : '';
-              const sanitizedTel = rawPhone.replace(/[^\d+]/g, '');
-              const hasPhone = Boolean(rawPhone && rawPhone !== 'Call not listed' && sanitizedTel);
-              const hasCoords =
-                shop.latitude !== null &&
-                shop.latitude !== undefined &&
-                shop.longitude !== null &&
-                shop.longitude !== undefined;
-              const fallbackMapUrl = hasCoords
-                ? `https://www.google.com/maps/search/?api=1&query=${shop.latitude},${shop.longitude}`
-                : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${shop.name || 'Pharmacy'} ${shop.address || ''}`.trim())}`;
-              const directionsUrl = isSafeHttpUrl(shop.website) ? shop.website : fallbackMapUrl;
-
-              return (
-                <div key={shop.id} className="py-4 first:pt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2 mb-1">
-                      <span className="font-ui text-sm font-semibold text-on-surface dark:text-white">
-                        {shop.name}
-                      </span>
-                      <span className="font-ui text-xs text-primary dark:text-primary-fixed font-medium tabular-nums">
-                        {shop.distanceKm} km
-                      </span>
-                      {shop.isPartner && (
-                        <span className="px-2 py-0.5 rounded-full bg-emerald-500/12 border border-emerald-500/25 font-ui text-[10px] font-semibold uppercase text-emerald-800 dark:text-primary-fixed">
-                          Savings Partner
-                        </span>
-                      )}
-                    </div>
-                    <p className="font-body text-xs text-on-surface-variant dark:text-white/60 flex items-start gap-1.5">
-                      <PinIcon className="w-3.5 h-3.5 mt-0.5 shrink-0 opacity-70" />
-                      <span className="line-clamp-2">{shop.address}</span>
-                    </p>
-                  </div>
-
-                  <div className="flex items-center gap-2 shrink-0">
-                    {hasPhone && (
-                      <a
-                        href={`tel:${sanitizedTel}`}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full font-ui text-xs font-medium bg-black/[0.045] dark:bg-white/[0.07] hover:bg-black/[0.08] dark:hover:bg-white/[0.12] text-on-surface dark:text-white transition-colors"
-                        title={rawPhone}
-                      >
-                        <PhoneIcon />
-                        <span>Call</span>
-                      </a>
-                    )}
-                    <a
-                      href={directionsUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full font-ui text-xs font-semibold bg-primary/12 dark:bg-primary-fixed/15 hover:bg-primary/20 dark:hover:bg-primary-fixed/22 text-primary dark:text-primary-fixed transition-colors"
-                    >
-                      <span>Directions</span>
-                      <ExternalArrowIcon />
-                    </a>
-                  </div>
-                </div>
-              );
-            })
+            <TruMedsPharmacyList pharmacies={pharmacyList} filter={pharmacyFilter} />
+          ) : pharmacyList.length > 0 ? (
+            <p className="py-4 font-body text-sm text-on-surface-variant dark:text-white/60">
+              No pharmacies match the selected filter.
+            </p>
+          ) : gpsStatus !== 'active' ? (
+            <div className="py-4 flex flex-col items-start gap-3">
+              <p className="font-body text-sm text-on-surface-variant dark:text-white/65">
+                Share your location to find nearby pharmacies and Jan Aushadhi Kendras.
+              </p>
+              <button
+                type="button"
+                onClick={onRequestLocation}
+                disabled={gpsStatus === 'checking'}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-primary text-on-primary font-ui text-xs font-semibold hover:opacity-90 transition-opacity shadow-xs cursor-pointer disabled:opacity-60"
+              >
+                <PinIcon className="w-3.5 h-3.5" />
+                <span>
+                  {gpsStatus === 'checking'
+                    ? 'Locating...'
+                    : gpsStatus === 'denied'
+                      ? 'Retry location'
+                      : 'Set location'}
+                </span>
+              </button>
+            </div>
           ) : (
             <p className="py-4 font-body text-sm text-on-surface-variant dark:text-white/60">
-              {pharmacyList.length > 0
-                ? 'No pharmacies match the selected filter.'
-                : 'No pharmacies found within the current search radius.'}
+              No pharmacies found within the current search radius.
             </p>
           )}
-          </div>
         </div>
       )}
     </article>
@@ -379,25 +582,49 @@ export default function GenericFinder({ theme, sidebarExpanded = false, resetSig
   const [suggestedBrand, setSuggestedBrand] = useState('');
   const [exploreIndex, setExploreIndex] = useState(-1);
   const [turns, setTurns] = useState([]);
+  const [hasPendingFile, setHasPendingFile] = useState(false);
+  const [isPharmacyDraft, setIsPharmacyDraft] = useState(false);
+  const [turnstileToken, setTurnstileToken] = useState('');
+  const [turnstileResetKey, setTurnstileResetKey] = useState(0);
 
   const [latitude, setLatitude] = useState(null);
   const [longitude, setLongitude] = useState(null);
-  const [gpsStatus, setGpsStatus] = useState('checking'); // 'checking' | 'active' | 'denied'
+  const [gpsStatus, setGpsStatus] = useState('idle'); // 'idle' | 'checking' | 'active' | 'denied'
   const [gpsAddress, setGpsAddress] = useState('');
 
   const locationAbortRef = useRef(null);
   const searchAbortRef = useRef(null);
+  const pendingPharmacyTurnRef = useRef(null);
+
+  const activeMedicine = [...turns]
+    .reverse()
+    .find((t) => t.kind === 'medicine' && isValidMedicineReport(t.result?.report))
+    ?.result?.report || null;
+  const activeMedicineLabel = activeMedicine
+    ? activeMedicine.brandName && !activeMedicine.brandName.toLowerCase().includes('unknown')
+      ? activeMedicine.brandName
+      : activeMedicine.genericName
+    : '';
+  const turnstileAction =
+    !hasPendingFile && (Boolean(activeMedicine) || isPharmacyDraft)
+      ? 'generic_chat'
+      : 'generic_analyze';
 
   const isAnyLoading = turns.some((t) => t.isLoading);
+  const gpsLabel =
+    gpsStatus === 'idle'
+      ? 'Set location'
+      : gpsAddress || (gpsStatus === 'checking' ? 'Locating...' : 'Bengaluru (default)');
   const gpsTooltipText =
     gpsStatus === 'active'
       ? `GPS active (${gpsAddress || 'Current Location'}) — click to refresh`
       : gpsStatus === 'checking'
         ? 'Detecting your current location...'
-        : 'Defaulting to Bengaluru — click to retry browser GPS';
+        : gpsStatus === 'denied'
+          ? 'Using Bengaluru (default) — optional: click to share browser coordinates with Ola Maps / OpenStreetMap'
+          : 'Optional: shares browser coordinates with Ola Maps / OpenStreetMap to find nearby pharmacies';
 
   useEffect(() => {
-    fetchCoordinates();
     return () => {
       if (locationAbortRef.current) locationAbortRef.current.abort();
       if (searchAbortRef.current) searchAbortRef.current.abort();
@@ -443,14 +670,56 @@ export default function GenericFinder({ theme, sidebarExpanded = false, resetSig
     }
   };
 
-  const fetchCoordinates = () => {
+  const runPharmacyRefreshForTurn = async (turnId, lat, lng) => {
+    setTurns((prev) =>
+      prev.map((t) => (t.id === turnId ? { ...t, isLoading: true, error: null } : t))
+    );
+    try {
+      const res = await fetch(`${API_BASE}/generic/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message: 'pharmacy near me',
+          latitude: lat,
+          longitude: lng,
+        }),
+      });
+      const data = await parseJsonSafe(res);
+      if (!res.ok) throw new Error(data.error || 'Could not look up nearby pharmacies.');
+      setTurns((prev) =>
+        prev.map((t) =>
+          t.id === turnId
+            ? { ...t, kind: 'pharmacy', isLoading: false, result: data }
+            : t
+        )
+      );
+    } catch (err) {
+      setTurns((prev) =>
+        prev.map((t) =>
+          t.id === turnId
+            ? { ...t, isLoading: false, error: err.message || 'Could not look up nearby pharmacies.' }
+            : t
+        )
+      );
+    }
+  };
+
+  const fetchCoordinates = (autoRunTurnId = null) => {
+    if (autoRunTurnId) {
+      pendingPharmacyTurnRef.current = autoRunTurnId;
+    }
     setGpsStatus('checking');
     setGpsAddress('Locating...');
     if (!navigator.geolocation) {
       setGpsStatus('denied');
       setLatitude(12.9716);
       setLongitude(77.5946);
-      setGpsAddress('Bengaluru');
+      setGpsAddress('Bengaluru (default)');
+      if (pendingPharmacyTurnRef.current) {
+        const targetId = pendingPharmacyTurnRef.current;
+        pendingPharmacyTurnRef.current = null;
+        runPharmacyRefreshForTurn(targetId, 12.9716, 77.5946);
+      }
       return;
     }
 
@@ -463,13 +732,23 @@ export default function GenericFinder({ theme, sidebarExpanded = false, resetSig
         setGpsStatus('active');
         setGpsAddress('Current Location');
         resolveLocationName(lat, lng);
+        if (pendingPharmacyTurnRef.current) {
+          const targetId = pendingPharmacyTurnRef.current;
+          pendingPharmacyTurnRef.current = null;
+          runPharmacyRefreshForTurn(targetId, lat, lng);
+        }
       },
       (err) => {
         console.warn('GPS Denied:', err);
         setGpsStatus('denied');
         setLatitude(12.9716);
         setLongitude(77.5946);
-        setGpsAddress('Bengaluru');
+        setGpsAddress('Bengaluru (default)');
+        if (pendingPharmacyTurnRef.current) {
+          const targetId = pendingPharmacyTurnRef.current;
+          pendingPharmacyTurnRef.current = null;
+          runPharmacyRefreshForTurn(targetId, 12.9716, 77.5946);
+        }
       },
       { enableHighAccuracy: true, timeout: 8000 }
     );
@@ -492,7 +771,7 @@ export default function GenericFinder({ theme, sidebarExpanded = false, resetSig
     }
   };
 
-  const handleMedicineSubmit = async ({ text, file, previewUrl }) => {
+  const handleMedicineSubmit = async ({ text, file, previewUrl, imageConsent }) => {
     if (!file && !text) return;
 
     if (searchAbortRef.current) {
@@ -501,15 +780,35 @@ export default function GenericFinder({ theme, sidebarExpanded = false, resetSig
     const controller = new AbortController();
     searchAbortRef.current = controller;
 
+    const useSmartChat = !file && (Boolean(activeMedicine) || PHARMACY_INTENT_REGEX.test(text));
+    const recentHistory = turns
+      .filter((t) => !t.isLoading && !t.error && t.result)
+      .slice(-4)
+      .flatMap((t) => {
+        const entries = [];
+        if (t.query) entries.push({ role: 'user', text: t.query });
+        if (t.kind === 'followup' && t.result?.answer) {
+          entries.push({ role: 'assistant', text: t.result.answer.slice(0, 240) });
+        } else if (t.kind === 'medicine' && t.result?.report?.genericName) {
+          entries.push({
+            role: 'assistant',
+            text: `${t.result.report.brandName || ''} (${t.result.report.genericName}): ${t.result.report.clinicalUsage || ''}`.slice(0, 240),
+          });
+        }
+        return entries;
+      });
+
     const turnId = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     setSuggestedBrand('');
     setTurns((prev) => [
       ...prev,
       {
         id: turnId,
+        kind: useSmartChat ? 'chat' : 'medicine',
         query: text,
         hasImage: Boolean(file),
         imagePreview: previewUrl || null,
+        medicineLabel: activeMedicineLabel,
         isLoading: true,
         error: null,
         result: null,
@@ -520,31 +819,75 @@ export default function GenericFinder({ theme, sidebarExpanded = false, resetSig
       window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'smooth' });
     });
 
-    const formData = new FormData();
-    if (file) {
-      formData.append('image', file);
-    } else {
-      formData.append('brandSearch', text);
-    }
-    if (latitude !== null && latitude !== undefined) {
-      formData.append('latitude', String(latitude));
-    }
-    if (longitude !== null && longitude !== undefined) {
-      formData.append('longitude', String(longitude));
-    }
-
     try {
-      const response = await fetch(`${API_BASE}/generic/analyze`, {
-        method: 'POST',
-        body: formData,
-        signal: controller.signal,
-      });
-      const data = await parseJsonSafe(response);
-      if (!response.ok) throw new Error(data.error || 'Server error during drug analysis.');
+      if (useSmartChat) {
+        const response = await fetch(`${API_BASE}/generic/chat`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            message: text,
+            context: activeMedicine
+              ? {
+                  brandName: activeMedicine.brandName,
+                  genericName: activeMedicine.genericName,
+                  therapeuticClass: activeMedicine.therapeuticClass,
+                  dosageFormulation: activeMedicine.dosageFormulation,
+                  clinicalUsage: activeMedicine.clinicalUsage,
+                  safetyPrecautions: activeMedicine.safetyPrecautions,
+                }
+              : null,
+            history: recentHistory,
+            ...(latitude !== null && latitude !== undefined ? { latitude } : {}),
+            ...(longitude !== null && longitude !== undefined ? { longitude } : {}),
+            ...(isTurnstileEnabled && turnstileToken
+              ? { 'cf-turnstile-response': turnstileToken }
+              : {}),
+          }),
+          signal: controller.signal,
+        });
+        const data = await parseJsonSafe(response);
+        if (!response.ok) throw new Error(data.error || 'Could not answer your question.');
 
-      setTurns((prev) =>
-        prev.map((t) => (t.id === turnId ? { ...t, isLoading: false, result: data } : t))
-      );
+        const resolvedKind =
+          data.intent === 'medicine_search'
+            ? 'medicine'
+            : data.intent === 'pharmacy_lookup'
+              ? 'pharmacy'
+              : 'followup';
+
+        setTurns((prev) =>
+          prev.map((t) => (t.id === turnId ? { ...t, kind: resolvedKind, isLoading: false, result: data } : t))
+        );
+      } else {
+        const formData = new FormData();
+        if (file) {
+          formData.append('image', file);
+          formData.append('imageConsent', imageConsent ? 'true' : 'false');
+        } else {
+          formData.append('brandSearch', text);
+        }
+        if (latitude !== null && latitude !== undefined) {
+          formData.append('latitude', String(latitude));
+        }
+        if (longitude !== null && longitude !== undefined) {
+          formData.append('longitude', String(longitude));
+        }
+        if (isTurnstileEnabled && turnstileToken) {
+          formData.append('cf-turnstile-response', turnstileToken);
+        }
+
+        const response = await fetch(`${API_BASE}/generic/analyze`, {
+          method: 'POST',
+          body: formData,
+          signal: controller.signal,
+        });
+        const data = await parseJsonSafe(response);
+        if (!response.ok) throw new Error(data.error || 'Server error during drug analysis.');
+
+        setTurns((prev) =>
+          prev.map((t) => (t.id === turnId ? { ...t, kind: 'medicine', isLoading: false, result: data } : t))
+        );
+      }
     } catch (err) {
       const errorMsg =
         err.name === 'AbortError'
@@ -553,6 +896,10 @@ export default function GenericFinder({ theme, sidebarExpanded = false, resetSig
       setTurns((prev) =>
         prev.map((t) => (t.id === turnId ? { ...t, isLoading: false, error: errorMsg } : t))
       );
+    } finally {
+      if (isTurnstileEnabled) {
+        setTurnstileResetKey((k) => k + 1);
+      }
     }
   };
 
@@ -598,6 +945,20 @@ export default function GenericFinder({ theme, sidebarExpanded = false, resetSig
               uploadAriaLabel="Upload medicine or prescription image"
               inputAriaLabel="Medicine name input"
               minLength={2}
+              maxLength={300}
+              onFileChange={setHasPendingFile}
+              onTextChange={(val) => setIsPharmacyDraft(PHARMACY_INTENT_REGEX.test(val || ''))}
+              afterSlot={
+                isTurnstileEnabled ? (
+                  <TurnstileWidget
+                    action={turnstileAction}
+                    resetKey={turnstileResetKey}
+                    onToken={setTurnstileToken}
+                    theme={theme}
+                    className="mt-3"
+                  />
+                ) : null
+              }
             />
 
             <div className="mt-4 flex items-center justify-center gap-2" role="group" aria-label="Workspace mode">
@@ -631,10 +992,12 @@ export default function GenericFinder({ theme, sidebarExpanded = false, resetSig
                     ? 'bg-primary dark:bg-primary-fixed'
                     : gpsStatus === 'checking'
                       ? 'bg-primary dark:bg-primary-fixed animate-pulse'
-                      : 'bg-secondary'
+                      : gpsStatus === 'idle'
+                        ? 'bg-outline/60 dark:bg-white/40'
+                        : 'bg-secondary'
                 }`}
               />
-              <span>{gpsAddress || 'Locating...'}</span>
+              <span>{gpsLabel}</span>
             </button>
           </Tooltip>
         </div>
@@ -656,7 +1019,17 @@ export default function GenericFinder({ theme, sidebarExpanded = false, resetSig
             />
 
             {turn.isLoading && (
-              <InlineThinkingLine mode="trumeds" hasImage={turn.hasImage} />
+              <InlineThinkingLine
+                mode={
+                  turn.kind === 'pharmacy'
+                    ? 'trumeds-pharmacy'
+                    : turn.kind === 'chat' || turn.kind === 'followup'
+                      ? 'trumeds-followup'
+                      : 'trumeds'
+                }
+                hasImage={turn.hasImage}
+                medicineLabel={turn.medicineLabel}
+              />
             )}
 
             {!turn.isLoading && turn.error && (
@@ -665,11 +1038,44 @@ export default function GenericFinder({ theme, sidebarExpanded = false, resetSig
               </p>
             )}
 
-            {!turn.isLoading && turn.result && (
+            {!turn.isLoading && turn.result && turn.kind === 'followup' && (
+              <TruMedsFollowupBlock
+                data={turn.result}
+                medicineLabel={turn.medicineLabel}
+              />
+            )}
+
+            {!turn.isLoading && turn.result && turn.kind === 'pharmacy' && (
+              <TruMedsPharmacyBlock
+                data={turn.result}
+                gpsStatus={gpsStatus}
+                onRequestLocation={() => fetchCoordinates(turn.id)}
+              />
+            )}
+
+            {!turn.isLoading && turn.result && turn.kind === 'medicine' && (
               <TruMedsResponseBlock
                 data={turn.result}
                 theme={theme}
                 gpsAddress={gpsAddress}
+                gpsStatus={gpsStatus}
+                onRequestLocation={() => {
+                  const newTurnId = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+                  setTurns((prev) => [
+                    ...prev,
+                    {
+                      id: newTurnId,
+                      kind: 'pharmacy',
+                      query: 'Find nearby pharmacies',
+                      hasImage: false,
+                      imagePreview: null,
+                      isLoading: true,
+                      error: null,
+                      result: null,
+                    },
+                  ]);
+                  fetchCoordinates(newTurnId);
+                }}
               />
             )}
           </div>
@@ -692,17 +1098,19 @@ export default function GenericFinder({ theme, sidebarExpanded = false, resetSig
                   ? 'bg-primary dark:bg-primary-fixed'
                   : gpsStatus === 'checking'
                     ? 'bg-primary dark:bg-primary-fixed animate-pulse'
-                    : 'bg-secondary'
+                    : gpsStatus === 'idle'
+                      ? 'bg-outline/60 dark:bg-white/40'
+                      : 'bg-secondary'
               }`}
             />
-            <span>{gpsAddress || 'Locating...'}</span>
+            <span>{gpsLabel}</span>
           </button>
         </Tooltip>
       </div>
 
       <DockedPromptShell
         sidebarExpanded={sidebarExpanded}
-        disclaimer="TruMeds provides generic info & pharmacy estimates · Always verify with a pharmacist."
+        disclaimer="TruMeds provides generic info & indicative estimates · Always verify with a pharmacist."
       >
         <ClaimInput
           docked
@@ -710,13 +1118,31 @@ export default function GenericFinder({ theme, sidebarExpanded = false, resetSig
           onStop={handleStopRequest}
           isLoading={isAnyLoading}
           suggestedClaim={suggestedBrand}
-          placeholder="Search another medicine or upload a prescription..."
+          placeholder={
+            activeMedicineLabel
+              ? `Ask about ${activeMedicineLabel}, or search another medicine...`
+              : 'Search another medicine, ask a question, or upload a prescription...'
+          }
           attachedPlaceholder="Add optional medicine name..."
-          ctaLabel="Search"
+          ctaLabel="Send"
           uploadTitle="Upload prescription or medicine photo (PNG, JPG, WEBP, GIF)"
           uploadAriaLabel="Upload medicine or prescription image"
-          inputAriaLabel="Medicine name input"
+          inputAriaLabel="Follow-up question or medicine name input"
           minLength={2}
+          maxLength={500}
+          onFileChange={setHasPendingFile}
+          onTextChange={(val) => setIsPharmacyDraft(PHARMACY_INTENT_REGEX.test(val || ''))}
+          afterSlot={
+            isTurnstileEnabled ? (
+              <TurnstileWidget
+                action={turnstileAction}
+                resetKey={turnstileResetKey}
+                onToken={setTurnstileToken}
+                theme={theme}
+                className="mt-2"
+              />
+            ) : null
+          }
         />
       </DockedPromptShell>
     </>
