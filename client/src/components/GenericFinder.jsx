@@ -582,10 +582,10 @@ export default function GenericFinder({ theme, sidebarExpanded = false, resetSig
   const [suggestedBrand, setSuggestedBrand] = useState('');
   const [exploreIndex, setExploreIndex] = useState(-1);
   const [turns, setTurns] = useState([]);
-  const [hasPendingFile, setHasPendingFile] = useState(false);
-  const [isPharmacyDraft, setIsPharmacyDraft] = useState(false);
   const [turnstileToken, setTurnstileToken] = useState('');
   const [turnstileResetKey, setTurnstileResetKey] = useState(0);
+  const turnstileTokenRef = useRef('');
+  turnstileTokenRef.current = turnstileToken;
 
   const [latitude, setLatitude] = useState(null);
   const [longitude, setLongitude] = useState(null);
@@ -605,10 +605,6 @@ export default function GenericFinder({ theme, sidebarExpanded = false, resetSig
       ? activeMedicine.brandName
       : activeMedicine.genericName
     : '';
-  const turnstileAction =
-    !hasPendingFile && (Boolean(activeMedicine) || isPharmacyDraft)
-      ? 'generic_chat'
-      : 'generic_analyze';
 
   const isAnyLoading = turns.some((t) => t.isLoading);
   const gpsLabel =
@@ -675,6 +671,7 @@ export default function GenericFinder({ theme, sidebarExpanded = false, resetSig
       prev.map((t) => (t.id === turnId ? { ...t, isLoading: true, error: null } : t))
     );
     try {
+      const activeToken = turnstileTokenRef.current;
       const res = await fetch(`${API_BASE}/generic/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -682,6 +679,9 @@ export default function GenericFinder({ theme, sidebarExpanded = false, resetSig
           message: 'pharmacy near me',
           latitude: lat,
           longitude: lng,
+          ...(isTurnstileEnabled && activeToken
+            ? { 'cf-turnstile-response': activeToken }
+            : {}),
         }),
       });
       const data = await parseJsonSafe(res);
@@ -701,6 +701,10 @@ export default function GenericFinder({ theme, sidebarExpanded = false, resetSig
             : t
         )
       );
+    } finally {
+      if (isTurnstileEnabled) {
+        setTurnstileResetKey((k) => k + 1);
+      }
     }
   };
 
@@ -798,6 +802,7 @@ export default function GenericFinder({ theme, sidebarExpanded = false, resetSig
         return entries;
       });
 
+    const isFirstTurn = turns.length === 0;
     const turnId = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     setSuggestedBrand('');
     setTurns((prev) => [
@@ -815,9 +820,18 @@ export default function GenericFinder({ theme, sidebarExpanded = false, resetSig
       },
     ]);
 
-    requestAnimationFrame(() => {
-      window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'smooth' });
-    });
+    setTimeout(() => {
+      if (isFirstTurn) {
+        window.scrollTo({ top: 0, behavior: 'auto' });
+      } else {
+        const el = document.getElementById(`turn-${turnId}`);
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        } else {
+          window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'smooth' });
+        }
+      }
+    }, 50);
 
     try {
       if (useSmartChat) {
@@ -946,12 +960,10 @@ export default function GenericFinder({ theme, sidebarExpanded = false, resetSig
               inputAriaLabel="Medicine name input"
               minLength={2}
               maxLength={300}
-              onFileChange={setHasPendingFile}
-              onTextChange={(val) => setIsPharmacyDraft(PHARMACY_INTENT_REGEX.test(val || ''))}
               afterSlot={
                 isTurnstileEnabled ? (
                   <TurnstileWidget
-                    action={turnstileAction}
+                    action="trumeds"
                     resetKey={turnstileResetKey}
                     onToken={setTurnstileToken}
                     theme={theme}
@@ -1010,7 +1022,7 @@ export default function GenericFinder({ theme, sidebarExpanded = false, resetSig
     <>
       <div className="w-full max-w-3xl mx-auto px-4 sm:px-6 pt-8 md:pt-24 pb-44 flex flex-col gap-12">
         {turns.map((turn) => (
-          <div key={turn.id} className="w-full flex flex-col gap-6">
+          <div key={turn.id} id={`turn-${turn.id}`} className="w-full flex flex-col gap-6 scroll-mt-24">
             <UserPromptBubble
               text={turn.query}
               imagePreview={turn.imagePreview}
@@ -1130,12 +1142,10 @@ export default function GenericFinder({ theme, sidebarExpanded = false, resetSig
           inputAriaLabel="Follow-up question or medicine name input"
           minLength={2}
           maxLength={500}
-          onFileChange={setHasPendingFile}
-          onTextChange={(val) => setIsPharmacyDraft(PHARMACY_INTENT_REGEX.test(val || ''))}
           afterSlot={
             isTurnstileEnabled ? (
               <TurnstileWidget
-                action={turnstileAction}
+                action="trumeds"
                 resetKey={turnstileResetKey}
                 onToken={setTurnstileToken}
                 theme={theme}

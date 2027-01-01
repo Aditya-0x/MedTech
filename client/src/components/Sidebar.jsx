@@ -67,7 +67,7 @@ export default function Sidebar({
     }
 
     const controller = new AbortController();
-    fetch(`${API_BASE}/history`, {
+    fetch(`${API_BASE}/history?page=1&limit=4`, {
       credentials: 'include',
       signal: controller.signal,
     })

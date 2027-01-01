@@ -1,4 +1,7 @@
 const crypto = require('crypto');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const { execFileSync } = require('child_process');
 
 /**
@@ -90,20 +93,31 @@ function runCli(argv = process.argv.slice(2)) {
   const plan = planAppSecretsUpdate(existing, { includeOriginVerify });
 
   if (!checkOnly && plan.addedKeys.length > 0) {
-    execFileSync(
-      'aws',
-      [
-        'secretsmanager',
-        'put-secret-value',
-        '--region',
-        region,
-        '--secret-id',
-        secretId,
-        '--secret-string',
-        JSON.stringify(plan.next),
-      ],
-      { stdio: 'ignore' }
+    const tmpPath = path.join(
+      os.tmpdir(),
+      `mv-app-secrets-${process.pid}-${crypto.randomBytes(6).toString('hex')}.json`
     );
+    try {
+      fs.writeFileSync(tmpPath, JSON.stringify(plan.next), { encoding: 'utf8', mode: 0o600 });
+      execFileSync(
+        'aws',
+        [
+          'secretsmanager',
+          'put-secret-value',
+          '--region',
+          region,
+          '--secret-id',
+          secretId,
+          '--secret-string',
+          `file://${tmpPath}`,
+        ],
+        { stdio: 'ignore' }
+      );
+    } finally {
+      try {
+        fs.unlinkSync(tmpPath);
+      } catch {}
+    }
   }
 
   console.log(

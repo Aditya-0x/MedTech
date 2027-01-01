@@ -429,12 +429,7 @@ export default function ImageRedactorModal({
 
     const hasEdits = redactions.length > 0 || Boolean(crop && isValidRect(crop));
 
-    // In review mode with no drawn edits, pass the original file straight through on explicit consent
-    if (mode === 'review' && !hasEdits) {
-      onApply?.(file, previewUrl, { submitImmediately: true, didModify: false });
-      return;
-    }
-
+    // Always re-encode through a fresh canvas (even on unmodified review) to strip EXIF/GPS metadata
     setApplying(true);
     setApplyError(null);
 
@@ -509,7 +504,7 @@ export default function ImageRedactorModal({
 
       onApply?.(redactedFile, redactedPreviewUrl, {
         submitImmediately: mode === 'review',
-        didModify: true,
+        didModify: hasEdits,
       });
     } catch (err) {
       setApplyError(err?.message || 'Failed to apply redaction. Please try again.');
@@ -642,6 +637,12 @@ export default function ImageRedactorModal({
               )}
             </div>
           </div>
+
+          {tool === 'pixelate' && (
+            <p className="font-ui text-[11px] text-on-surface-variant/75 dark:text-white/55">
+              Tip: Blackout is stronger than pixelate for hiding names, phone numbers, and IDs.
+            </p>
+          )}
 
           {(loadError || applyError) && (
             <div

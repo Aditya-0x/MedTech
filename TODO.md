@@ -108,8 +108,8 @@ Required legal / ops actions before full public traffic:
 ## Remaining Tasks
 1. **Configure custom domain + ACM cert** in Route53/ACM for HTTPS CloudFront→ALB (`-c certificateArn=... -c domainName=...`)
 2. **Configure Cloudflare Turnstile keys/hostnames** (`TURNSTILE_SECRET`, `TURNSTILE_HOSTNAMES`, `VITE_TURNSTILE_SITE_KEY`) if enabling bot gating
-3. **Provision managed Redis (`REDIS_URL`)** before scaling ECS beyond 1 task
-4. **Back up `DATA_ENCRYPTION_KEY` offline** and add it to `med-verify/prod/app-secrets` before launching `prod`
+3. **Provision managed Redis (`REDIS_URL`)** — **staging live** via free Upstash Redis (`med-verify/staging/redis_url`, `ENABLE_REDIS=true` default on staging); still create `med-verify/prod/redis_url` before scaling `prod` beyond 1 task
+4. **Back up `DATA_ENCRYPTION_KEY` offline** and run `node server/scripts/init-app-secrets.js --env=prod --region=ap-south-1` right after initial `prod` bootstrap (also keep `enableOriginVerify`/`enableRedis` `false` on `prod` until `med-verify/prod/app-secrets` & `redis_url` exist)
 5. **Add WAF rules** for additional protection (or Cloudflare free tier once DNS is connected)
 6. **Configure monitoring alerts** (CloudWatch Alarms + SNS)
-7. **Monitor `nodemailer` (`^8.0.7`)** for future major-version advisories when upgrading email transport
+7. **Monitor `nodemailer` (`^11.4.1`)** and other major dependencies for future advisories

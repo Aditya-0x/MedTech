@@ -387,6 +387,8 @@ jobs:
           exit 1
 
       - name: Test verification endpoint
+        env:
+          VITE_TURNSTILE_SITE_KEY: ${{ vars.VITE_TURNSTILE_SITE_KEY || '' }}
         run: |
           FRONTEND_URL="${{ steps.urls.outputs.frontend-url }}"
           API_URL="${{ steps.urls.outputs.api-url }}"
@@ -400,6 +402,8 @@ jobs:
 
           if echo "$RESPONSE" | grep -q '"success":true'; then
             echo "✅ Verification endpoint working"
+          elif [ -n "$VITE_TURNSTILE_SITE_KEY" ] && echo "$RESPONSE" | grep -q '"code":"TURNSTILE_FAILED"'; then
+            echo "✅ Verification endpoint enforcing Turnstile fail-closed"
           else
             echo "❌ Verification endpoint returned: $RESPONSE"
             exit 1

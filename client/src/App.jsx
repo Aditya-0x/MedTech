@@ -145,8 +145,6 @@ function ReportPermalinkView({ user, authChecking, onSignInRequired }) {
       <UserPromptBubble text={report.claim} fallbackLabel="Saved clinical claim" />
       <ResultCard
         result={report}
-        isAuthenticated={true}
-        isSaved={true}
         initialTab={initialTab}
         onTabChange={handleTabChange}
       />
@@ -249,12 +247,21 @@ export default function App() {
 
   const isAnyClaimLoading = turns.some((t) => t.isLoading);
 
-  const scheduleScrollToBottom = () => {
+  const scheduleScrollToTurn = (turnId, isFirstTurn = false) => {
     if (scrollTimerRef.current) {
       clearTimeout(scrollTimerRef.current);
     }
     scrollTimerRef.current = setTimeout(() => {
-      window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'smooth' });
+      if (isFirstTurn) {
+        window.scrollTo({ top: 0, behavior: 'auto' });
+      } else {
+        const el = document.getElementById(`turn-${turnId}`);
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        } else {
+          window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'smooth' });
+        }
+      }
       scrollTimerRef.current = null;
     }, 50);
   };
@@ -410,6 +417,7 @@ export default function App() {
     const controller = new AbortController();
     verifyAbortRef.current = controller;
 
+    const isFirstTurn = turns.length === 0;
     const turnId = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     setSuggestedClaim('');
     setTurns((prev) => [
@@ -427,7 +435,7 @@ export default function App() {
       },
     ]);
 
-    scheduleScrollToBottom();
+    scheduleScrollToTurn(turnId, isFirstTurn);
 
     const isFileUpload = Boolean(file);
     let bodyPayload;
@@ -544,7 +552,7 @@ export default function App() {
 
   return (
     <div
-      className="font-body bg-background text-on-background min-h-screen flex flex-col antialiased selection:bg-primary-container selection:text-on-primary-container relative overflow-x-hidden"
+      className="font-body bg-background text-on-background min-h-[100dvh] flex flex-col antialiased selection:bg-primary-container selection:text-on-primary-container relative overflow-x-hidden"
     >
       {/* Atmospheric radial backdrop on idle heroes and info pages */}
       {(isLandingHero || isInfoPage) && (
@@ -720,7 +728,7 @@ export default function App() {
                     {/* Gemini-Style Thread Canvas */}
                     <div className="w-full max-w-3xl mx-auto px-4 sm:px-6 pt-8 md:pt-24 pb-44 flex flex-col gap-12">
                       {turns.map((turn) => (
-                        <div key={turn.id} className="w-full flex flex-col gap-6">
+                        <div key={turn.id} id={`turn-${turn.id}`} className="w-full flex flex-col gap-6 scroll-mt-24">
                           <UserPromptBubble
                             text={turn.query}
                             imagePreview={turn.imagePreview}
@@ -739,18 +747,7 @@ export default function App() {
                           )}
 
                           {!turn.isLoading && turn.result && (
-                            <ResultCard
-                              result={turn.result}
-                              isAuthenticated={Boolean(user)}
-                              isSaved={turn.isSaved}
-                              isSaving={turn.isSaving}
-                              onSave={() => {
-                                if (user && turn.result && !turn.isSaved && !turn.isSaving) {
-                                  autoSaveTurnReport(turn.id, turn.result);
-                                }
-                              }}
-                              onSignInRequired={() => setIsLoginModalOpen(true)}
-                            />
+                            <ResultCard result={turn.result} />
                           )}
                         </div>
                       ))}

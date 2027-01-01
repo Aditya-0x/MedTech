@@ -30,7 +30,7 @@ function errorResponse(res, status, message, code, details = null) {
  * File: image? (multipart prescription/medicine box)
  * Returns: Mapped generic drug synthesis report and sorted pharmacies list
  */
-router.post('/generic/analyze', handleUpload, requireTurnstile('generic_analyze'), async (req, res) => {
+router.post('/generic/analyze', handleUpload, requireTurnstile('trumeds'), async (req, res) => {
   const startTime = Date.now();
   const requestId = req.requestId || `req_${Date.now()}_${Math.random().toString(36).slice(2, 11)}`;
 
@@ -201,7 +201,7 @@ router.post('/generic/analyze', handleUpload, requireTurnstile('generic_analyze'
  * Body: { message: string, context?: object, history?: array, latitude?: string|number, longitude?: string|number }
  * Handles follow-up questions about the current medicine, pharmacy lookups, OR switching to a new medicine search.
  */
-router.post('/generic/chat', requireTurnstile('generic_chat'), async (req, res) => {
+router.post('/generic/chat', requireTurnstile('trumeds'), async (req, res) => {
   const startTime = Date.now();
   const requestId = req.requestId || `req_${Date.now()}_${Math.random().toString(36).slice(2, 11)}`;
 

@@ -1041,6 +1041,12 @@ router.post('/auth/google', async (req, res) => {
           ...(shouldClearPassword ? { passwordHash: null } : {})
         }
       });
+      if (shouldClearPassword && typeof prisma.session?.updateMany === 'function') {
+        await prisma.session.updateMany({
+          where: { userId: user.id, revokedAt: null },
+          data: { revokedAt: new Date() }
+        });
+      }
       passwordCleared = shouldClearPassword;
     } else if (user.googleId !== payloadData.sub) {
       return res.status(409).json({

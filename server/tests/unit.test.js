@@ -1667,6 +1667,13 @@ test.describe('Full App & Auth/History Route Smoke Checks', () => {
       };
     };
 
+    prisma.session._store.set('sess-prelink-attacker', {
+      id: 'sess-prelink-attacker',
+      userId: 'user-unverified',
+      expiresAt: new Date(Date.now() + 3600_000),
+      revokedAt: null,
+    });
+
     process.env.NODE_ENV = 'development';
     process.env.ALLOW_MOCK_AUTH = 'true';
     try {
@@ -1687,7 +1694,10 @@ test.describe('Full App & Auth/History Route Smoke Checks', () => {
       assert.equal(linkBody.token, undefined, 'Google auth must not return raw JWT in JSON body');
       assert.ok(extractCookieToken(linkRes), 'Google auth must set HttpOnly mv_token cookie');
       assert.equal(capturedUpdateData?.passwordHash, null, 'Linking Google to unverified account must clear passwordHash');
+      const attackerSession = prisma.session._store.get('sess-prelink-attacker');
+      assert.ok(attackerSession?.revokedAt, 'Linking Google to unverified account must revoke pre-existing sessions');
     } finally {
+      prisma.session._store.delete('sess-prelink-attacker');
       process.env.NODE_ENV = prevNodeEnv;
       if (prevMockAuth === undefined) delete process.env.ALLOW_MOCK_AUTH;
       else process.env.ALLOW_MOCK_AUTH = prevMockAuth;

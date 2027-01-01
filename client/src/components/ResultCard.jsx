@@ -39,11 +39,6 @@ const VERDICT_META = {
 
 export default function ResultCard({
   result,
-  isAuthenticated,
-  isSaved,
-  isSaving = false,
-  onSave,
-  onSignInRequired,
   initialTab = 'overview',
   onTabChange = null,
 }) {

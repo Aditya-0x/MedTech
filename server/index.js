@@ -157,9 +157,27 @@ const authLimiter = rateLimit({
   legacyHeaders: false
 });
 
+// Dedicated rate limit for DPDP data export and permanent account deletion
+const dpdpWindowMs = 15 * 60 * 1000;
+const dpdpAccountLimiter = rateLimit({
+  windowMs: dpdpWindowMs,
+  max: process.env.NODE_ENV === 'production' ? 10 : 100,
+  store: createRateLimitStore('dpdp', dpdpWindowMs),
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    error: 'Too many account export or deletion requests. Please try again later.',
+    code: 'ACCOUNT_RATE_LIMIT_EXCEEDED'
+  }
+});
+
 app.use('/api/', apiLimiter);
 app.use('/api/auth/', authLimiter);
+app.get('/api/auth/export', dpdpAccountLimiter);
+app.delete('/api/auth/account', dpdpAccountLimiter);
 app.post('/api/verify', aiLimiter);
+app.post('/api/verify/async', aiLimiter);
 app.post('/api/generic/analyze', aiLimiter);
 app.post('/api/generic/chat', aiLimiter);
 app.post('/api/contact', contactLimiter);
